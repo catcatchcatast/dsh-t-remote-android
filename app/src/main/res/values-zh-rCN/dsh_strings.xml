@@ -1,0 +1,534 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 冷启动视觉序列中的主系统标签。 -->
+    <string name="dsh_startup_system_label">DSH T-REMOTE</string>
+    <!-- 冷启动视觉序列中的运行通道标签。 -->
+    <string name="dsh_startup_channel_label">多主机控制 // 安全终端</string>
+    <!-- DSH 首页主标题下的工业风紧凑副标题。 -->
+    <string name="dsh_home_kicker">多主机作业 // 安全终端</string>
+    <!-- DSH 首页主标题右侧的信号黄设备标签。 -->
+    <string name="dsh_home_node_badge">移动节点</string>
+    <!-- 首页头部的三个小型状态指标。 -->
+    <string name="dsh_metric_hosts">主机</string>
+    <string name="dsh_metric_live">在线</string>
+    <string name="dsh_metric_link">链路</string>
+    <!-- 首页四个标签页的工业风分区标题。 -->
+    <string name="dsh_section_sessions">会话数据流</string>
+    <string name="dsh_section_terminals">活动通道</string>
+    <string name="dsh_section_hosts">主机名册</string>
+    <string name="dsh_section_settings">系统控制</string>
+    <!-- 主机卡片的序号、数量和路由标签。 -->
+    <string name="dsh_host_index">节点 %1$02d</string>
+    <string name="dsh_host_count">%1$d 台主机</string>
+    <string name="dsh_host_route">路由 // %1$s</string>
+    <!-- DSH 会话聚合页的底部导航标签。 -->
+    <string name="dsh_tab_sessions">会话</string>
+    <!-- 活动 SSH 终端页的底部导航标签。 -->
+    <string name="dsh_tab_terminals">终端</string>
+    <!-- 远程电脑管理页的底部导航标签。 -->
+    <string name="dsh_tab_hosts">主机</string>
+    <!-- 应用设置页的底部导航标签。 -->
+    <string name="dsh_tab_settings">设置</string>
+    <!-- 添加远程电脑操作和无障碍标签。 -->
+    <string name="dsh_add_host">添加主机</string>
+    <!-- 尚未加载 DSH 会话时的空状态标题。 -->
+    <string name="dsh_sessions_empty_title">暂无 DSH 会话</string>
+    <!-- 尚未配置 SSH 主机时的说明。 -->
+    <string name="dsh_sessions_empty_no_hosts">添加一台电脑以开始 DSH 或 SSH 连接。</string>
+    <!-- 已有主机但尚未连接 DSH 时的说明。 -->
+    <string name="dsh_sessions_empty_connect">连接主机后将在这里加载 DSH 会话。</string>
+    <!-- 活动终端为空时的标题。 -->
+    <string name="dsh_terminals_empty_title">暂无活动终端</string>
+    <!-- 活动终端为空时的说明。 -->
+    <string name="dsh_terminals_empty_detail">打开一台已配置主机以创建 SSH 终端。</string>
+    <!-- 主机列表为空时的标题。 -->
+    <string name="dsh_hosts_empty_title">尚未配置电脑</string>
+    <!-- 主机列表为空时的说明。 -->
+    <string name="dsh_hosts_empty_detail">添加 Tailnet 节点或普通 SSH 主机。</string>
+    <!-- 主机已有活动终端连接时的状态。 -->
+    <string name="dsh_status_connected">已连接</string>
+    <!-- 主机没有活动终端连接时的状态。 -->
+    <string name="dsh_status_disconnected">离线</string>
+    <!-- 会话功能可用但当前未启用时的状态。 -->
+    <string name="dsh_plan_inactive">关闭</string>
+    <!-- 打开继承的高级 SSH 主机管理器。 -->
+    <string name="dsh_manage_ssh_hosts">高级 SSH 主机管理</string>
+    <!-- 系统控制页三张卡片的辅助说明。 -->
+    <string name="dsh_manage_ssh_hosts_detail">密钥 // 配置档 // 端口转发</string>
+    <!-- 打开应用设置。 -->
+    <string name="dsh_open_settings">打开设置</string>
+    <string name="dsh_open_settings_detail">显示 // 安全 // 终端</string>
+    <!-- 内置 Tailnet 首次启动前的日志与运行方式提示。 -->
+    <string name="dsh_tailnet_disclosure_summary">内置 Tailnet 使用用户态网络，并遵循 Tailscale 官方运行日志行为；启动前必须取得同意。</string>
+    <!-- 为当前 SSH 主机新建独立的伪终端通道。 -->
+    <string name="dsh_new_terminal">新建终端</string>
+    <!-- 同一主机拥有多个终端时的标签标题。 -->
+    <string name="dsh_terminal_tab">%1$s · %2$d</string>
+    <!-- Terminal group subtitle showing the number of live or reattachable PTYs. -->
+    <string name="dsh_terminal_count">%1$d 个活动终端</string>
+    <!-- Automatic ordinal name for one PTY inside a Host terminal group. -->
+    <string name="dsh_terminal_number">终端 %1$d</string>
+    <!-- Action that creates a new SSH PTY for a specific Host. -->
+    <string name="dsh_terminal_new">新建终端</string>
+    <!-- Empty state inside an expanded Host terminal group. -->
+    <string name="dsh_terminal_none">没有活动终端</string>
+    <!-- Terminal connection state after the SSH session is open. -->
+    <string name="dsh_terminal_online">在线</string>
+    <!-- Terminal connection state while SSH is being established. -->
+    <string name="dsh_terminal_connecting">连接中</string>
+    <!-- Terminal connection state during the network grace period. -->
+    <string name="dsh_terminal_network_recovery">网络恢复中</string>
+    <!-- Terminal connection state when the PTY can be reconnected. -->
+    <string name="dsh_terminal_reconnectable">已断线 · 可重连</string>
+    <!-- Fallback terminal connection state before a final state is known. -->
+    <string name="dsh_terminal_waiting">等待中</string>
+    <!-- Title shown when an exact terminal ID no longer exists. -->
+    <string name="dsh_terminal_ended">这个终端已经结束</string>
+    <!-- Explanation shown when an exact terminal ID no longer exists. -->
+    <string name="dsh_terminal_ended_detail">所选 PTY 已不存在。你可以新建终端或返回。</string>
+    <!-- Content description for a screen-level overflow menu. -->
+    <string name="dsh_more_actions">更多操作</string>
+    <!-- Host screen action that opens the legacy advanced SSH manager. -->
+    <string name="dsh_advanced_host_manager">高级 SSH 主机管理</string>
+    <!-- Host list subtitle with route, DSH state, and terminal count. -->
+    <string name="dsh_host_summary">%1$s · DSH %2$s · %3$d 个终端</string>
+    <!-- Explicit Host action that may connect or start the DSH Runtime. -->
+    <string name="dsh_connect_retry_dsh">连接 / 重试 DSH</string>
+    <!-- Label for the configured Direct or Tailnet route. -->
+    <string name="dsh_host_route_label">路由</string>
+    <!-- Label for the configured SSH destination. -->
+    <string name="dsh_host_endpoint">SSH 端点</string>
+    <!-- Label for the loopback DSH service port. -->
+    <string name="dsh_host_dsh_port">DSH 端口</string>
+    <!-- Label for the confirmed SSH host-key fingerprint. -->
+    <string name="dsh_host_fingerprint">SSH 指纹</string>
+    <!-- Placeholder when no SSH host key has been confirmed. -->
+    <string name="dsh_not_confirmed">尚未确认</string>
+    <!-- Label for the number of live or reattachable Host terminals. -->
+    <string name="dsh_host_terminals">活动终端</string>
+    <!-- Label for the most recent DSH Runtime error. -->
+    <string name="dsh_host_recent_error">最近的 DSH 错误</string>
+    <!-- Heading for side-effect-bounded Host diagnostics. -->
+    <string name="dsh_diagnostics">连接诊断</string>
+    <!-- Action that opens the Host editor. -->
+    <string name="dsh_edit_host">编辑主机</string>
+    <!-- Action and dialog title for removing a Host registration. -->
+    <string name="dsh_delete_host">删除主机</string>
+    <!-- Confirmation that Host removal does not delete remote files. -->
+    <string name="dsh_delete_host_confirm">删除 %1$s 的登记信息？不会删除远端文件。</string>
+    <!-- Diagnostic row state before the first test. -->
+    <string name="dsh_diagnostic_not_run">尚未测试</string>
+    <!-- Action that starts one selected diagnostic. -->
+    <string name="dsh_run_test">测试</string>
+    <!-- Name of the Android validated-network diagnostic. -->
+    <string name="dsh_diagnostic_network">网络</string>
+    <!-- Name of the Tailnet state and peer diagnostic. -->
+    <string name="dsh_diagnostic_tailnet">Tailnet</string>
+    <!-- Name of the SSH authentication-only diagnostic. -->
+    <string name="dsh_diagnostic_ssh">SSH 认证</string>
+    <!-- Name of the DSH host.describe diagnostic. -->
+    <string name="dsh_diagnostic_dsh">DSH Runtime</string>
+    <!-- Successful diagnostic status label. -->
+    <string name="dsh_diagnostic_success">通过</string>
+    <!-- Diagnostic status requiring user interaction. -->
+    <string name="dsh_diagnostic_action_required">需要处理</string>
+    <!-- Failed diagnostic status label. -->
+    <string name="dsh_diagnostic_failed">失败</string>
+    <!-- Diagnostic summary with status, safe detail, and duration. -->
+    <string name="dsh_diagnostic_result">%1$s · %2$s · %3$d 毫秒</string>
+    <!-- Safe detail for successful SSH authentication without a PTY. -->
+    <string name="dsh_diag_ssh_authenticated">已认证，未打开 PTY</string>
+    <!-- Safe detail for a fingerprint or credential prompt. -->
+    <string name="dsh_diag_auth_required">请先在普通终端确认指纹或提供凭据</string>
+    <!-- Safe detail for a compatible DSH host.describe response. -->
+    <string name="dsh_diag_dsh_compatible">host.describe 响应兼容</string>
+    <!-- Safe detail for incompatible DSH protocol or platform. -->
+    <string name="dsh_diag_dsh_incompatible">DSH 协议或平台不兼容</string>
+    <!-- Safe detail for an online configured Tailnet peer. -->
+    <string name="dsh_diag_tailnet_online">配置的 Tailnet 节点在线</string>
+    <!-- Safe detail when Tailscale setup or authorization is required. -->
+    <string name="dsh_diag_tailnet_action">需要完成 Tailscale 配置或授权</string>
+    <!-- Safe detail when Android has no active network. -->
+    <string name="dsh_diag_network_unavailable">Android 当前没有可用网络</string>
+    <!-- Safe detail when Android is connected but did not validate the network. -->
+    <string name="dsh_diag_network_not_validated">网络已连接，但未通过 Android 网络验证</string>
+    <!-- Safe detail when Android has a validated default network. -->
+    <string name="dsh_diag_network_validated">Android 默认网络已验证</string>
+    <!-- Fallback safe detail for a failed diagnostic. -->
+    <string name="dsh_diag_generic_failure">测试未能完成</string>
+    <!-- Compact DSH Runtime phase shown in Host summaries. -->
+    <string name="dsh_status_online">在线</string>
+    <!-- Compact DSH Runtime phase while connecting. -->
+    <string name="dsh_status_connecting">连接中</string>
+    <!-- Compact DSH Runtime phase while reconnecting. -->
+    <string name="dsh_status_reconnecting">重连中</string>
+    <!-- Compact DSH Runtime phase for protocol incompatibility. -->
+    <string name="dsh_status_incompatible">不兼容</string>
+    <!-- Compact DSH Runtime phase for an error. -->
+    <string name="dsh_status_error">错误</string>
+    <!-- Compact DSH Runtime phase while disconnected. -->
+    <string name="dsh_status_offline">离线</string>
+    <!-- Settings category containing network and Tailnet controls. -->
+    <string name="dsh_settings_connection">连接</string>
+    <!-- Settings summary for the Tailnet configuration entry. -->
+    <string name="dsh_tailnet_settings_summary">登录、查看节点并配置 Tailnet 路由</string>
+    <!-- Tailnet 路由错误：不支持与跳板机同时使用。 -->
+    <string name="dsh_tailnet_proxyjump_unsupported">Tailnet 路由不能与 ProxyJump 同时使用。</string>
+    <!-- Tailnet 主机缺少稳定节点身份时的错误。 -->
+    <string name="dsh_tailnet_peer_missing">缺少 Tailnet 节点身份。</string>
+    <!-- 终端中显示的已脱敏 Tailnet 路由错误。 -->
+    <string name="dsh_tailnet_route_failed">Tailnet 连接失败：%1$s</string>
+    <!-- SSH 主机编辑页内 DSH 与远程路由设置的标题。 -->
+    <string name="dsh_host_settings_title">DSH T-remote</string>
+    <!-- 选择直接 TCP 或内置 Tailnet 路由。 -->
+    <string name="dsh_connection_route">连接路由</string>
+    <string name="dsh_route_direct">直接 SSH</string>
+    <string name="dsh_route_tailnet">内置 Tailnet</string>
+    <!-- Tailscale 稳定节点身份，不使用会变化的 IP 作为身份。 -->
+    <string name="dsh_tailnet_peer_id">Tailnet 节点 ID</string>
+    <string name="dsh_tailnet_peer_id_summary">填写内置 Tailnet 节点列表返回的稳定节点身份。</string>
+    <!-- 远端 DSH Web 仅回环监听的端口。 -->
+    <string name="dsh_service_port">DSH 服务端口</string>
+    <string name="dsh_background_sync">后台会话同步</string>
+    <string name="dsh_background_sync_summary">保持该主机连接，并静默缓存所有未归档会话</string>
+    <!-- 终端重连恢复策略。 -->
+    <string name="dsh_terminal_restore">终端恢复方式</string>
+    <string name="dsh_terminal_restore_shell">普通 Shell</string>
+    <string name="dsh_terminal_restore_tmux">使用 tmux 附着</string>
+    <!-- 每台主机默认使用的 DSH 展示方式。 -->
+    <string name="dsh_surface_native">原生</string>
+    <string name="dsh_connect_native">连接 DSH</string>
+    <string name="dsh_runtime_connecting">连接中…</string>
+    <string name="dsh_runtime_online">DSH 在线</string>
+    <string name="dsh_new_session">新建会话</string>
+    <string name="dsh_prompt_queue">排队</string>
+    <string name="dsh_prompt_steer">引导</string>
+    <string name="dsh_prompt_placeholder">向这台主机上的 DSH 发送消息</string>
+    <string name="dsh_send_prompt">发送提示词</string>
+    <string name="dsh_message_sending">正在发送</string>
+    <!-- 连接中断，客户端无法判断提示词是否送达时显示。 -->
+    <string name="dsh_message_delivery_unknown">送达状态未确认</string>
+    <string name="dsh_model_selecting">等待服务端确认模型</string>
+    <!-- 当前主机尚未返回模型目录时显示。 -->
+    <string name="dsh_model_loading">正在读取模型…</string>
+    <!-- 模型切换等待目标主机超过三秒时显示。 -->
+    <string name="dsh_model_waiting_long">仍在等待目标主机确认</string>
+    <string name="dsh_cancel_session">取消当前任务</string>
+    <string name="dsh_approve">批准</string>
+    <string name="dsh_deny">拒绝</string>
+    <string name="dsh_answer">提交回答</string>
+    <string name="dsh_answer_placeholder">输入回答</string>
+    <string name="dsh_question_previous">上一题</string>
+    <string name="dsh_question_next">下一题</string>
+    <string name="dsh_question_skip">跳过</string>
+    <string name="dsh_question_unanswered">请选择选项或输入回答</string>
+    <string name="dsh_question_incomplete">请回答或跳过全部问题后再提交</string>
+    <string name="dsh_question_invalid">提问数据无效</string>
+    <!-- 审批或提问响应等待目标主机回执时显示的状态。 -->
+    <string name="dsh_interaction_sending">正在发送…</string>
+    <string name="dsh_model_select">选择模型</string>
+    <!-- 打开内置 Tailnet 登录与节点列表。 -->
+    <string name="dsh_tailnet_setup_action">设置内置 Tailnet</string>
+    <string name="dsh_tailnet_setup_detail">用户态组网 // 节点名册</string>
+    <string name="dsh_tailnet_setup_title">内置 Tailnet</string>
+    <string name="dsh_tailnet_disclosure_title">隐私说明</string>
+    <string name="dsh_tailnet_disclosure_detail">内置 Tailscale 节点使用用户态网络，不安装 VPN。Tailscale 官方运行时仍启用运行日志并可能上传。DSH T-remote 不添加分析埋点，也不会把 SSH 用户、命令、会话正文、授权网址、代理凭据或密钥写入自身日志。</string>
+    <string name="dsh_tailnet_consent_start">我已了解并启动 Tailnet</string>
+    <string name="dsh_tailnet_start">启动 Tailnet</string>
+    <string name="dsh_tailnet_authorize">在浏览器中授权</string>
+    <string name="dsh_tailnet_authorize_summary">授权完成后返回本页，登录状态会自动刷新。</string>
+    <string name="dsh_tailnet_refresh">刷新 Tailnet 状态</string>
+    <string name="dsh_tailnet_status">状态：%1$s</string>
+    <string name="dsh_tailnet_error">Tailnet 操作失败（%1$s）。</string>
+    <string name="dsh_tailnet_peers">Tailnet 节点</string>
+    <string name="dsh_tailnet_no_peers">当前没有可见的 Tailnet 节点。</string>
+    <string name="dsh_tailnet_peer_online">在线</string>
+    <string name="dsh_tailnet_peer_offline">离线</string>
+    <string name="dsh_tailnet_add_peer">添加 SSH 主机</string>
+    <string name="dsh_tailnet_logout">退出并删除本机 Tailnet 状态</string>
+    <!-- 紧凑原生项目树与对话流程使用的操作文案。 -->
+    <string name="dsh_ok">确定</string>
+    <string name="dsh_cancel">取消</string>
+    <string name="dsh_save">保存</string>
+    <string name="dsh_remove">移除</string>
+    <string name="dsh_error_title">错误</string>
+    <string name="dsh_choose_host">选择主机</string>
+    <string name="dsh_add_project">添加项目</string>
+    <string name="dsh_search_current_host">搜索当前主机</string>
+    <string name="dsh_sort">排序</string>
+    <string name="dsh_sort_recent">最近更新</string>
+    <string name="dsh_sort_manual">手动顺序</string>
+    <string name="dsh_show_archived">显示归档会话</string>
+    <string name="dsh_hide_archived">隐藏归档会话</string>
+    <string name="dsh_archived">已归档</string>
+    <string name="dsh_offline_cached">离线 · 正在显示加密缓存</string>
+    <string name="dsh_host_offline">主机离线</string>
+    <string name="dsh_retry">重试</string>
+    <string name="dsh_no_search_results">没有匹配的会话</string>
+    <!-- 远程会话搜索失败并回退本地摘要时显示。 -->
+    <string name="dsh_search_local_cache">本地缓存结果</string>
+    <string name="dsh_no_projects">这台主机还没有项目</string>
+    <string name="dsh_running_sessions">%1$d 个会话运行中</string>
+    <string name="dsh_session_running_status">会话正在运行</string>
+    <string name="dsh_session_waiting_approval">等待审批</string>
+    <string name="dsh_session_waiting_answer">等待回答</string>
+    <string name="dsh_show_remaining_sessions">展开其余 %1$d 个会话</string>
+    <string name="dsh_rename_project">重命名项目</string>
+    <string name="dsh_remove_project_registration">移除项目登记</string>
+    <string name="dsh_remove_project_explanation">这里只会从 DSH 中移除项目登记，远端文件夹和其中所有文件都不会被删除。</string>
+    <string name="dsh_rename_session">重命名会话</string>
+    <string name="dsh_fork_session">分叉会话</string>
+    <string name="dsh_fork_from_message">从这里分叉</string>
+    <string name="dsh_archive_session">归档会话</string>
+    <string name="dsh_restore_session">恢复会话</string>
+    <string name="dsh_move_up">上移</string>
+    <string name="dsh_move_down">下移</string>
+    <string name="dsh_queue_count">%1$d 条排队消息</string>
+    <string name="dsh_queue_edit">编辑排队消息</string>
+    <string name="dsh_queue_steer">立即引导</string>
+    <string name="dsh_queue_non_text">排队附件</string>
+    <string name="dsh_queue_empty">排队消息</string>
+    <string name="dsh_load_older">加载更早消息</string>
+    <string name="dsh_streaming">正在接收…</string>
+    <string name="dsh_turn_running">Deep diving...</string>
+    <string name="dsh_turn_running_seconds">%1$d秒</string>
+    <string name="dsh_turn_running_minutes">%1$d分%2$02d秒</string>
+    <string name="dsh_unknown_event">暂不支持的事件：%1$s</string>
+    <string name="dsh_event_approval_asked">请求审批</string>
+    <string name="dsh_event_approval_decided">审批已处理</string>
+    <string name="dsh_event_approval_allowed_once">审批已通过（仅本次）</string>
+    <string name="dsh_event_approval_allowed">审批已通过</string>
+    <string name="dsh_event_approval_rejected">审批已拒绝</string>
+    <string name="dsh_event_approval_cancelled">审批已取消</string>
+    <string name="dsh_tool_approval_cancelled">提权审批已取消</string>
+    <string name="dsh_tool_approval_rejected">提权审批已拒绝</string>
+    <string name="dsh_tool_failed">工具执行失败</string>
+    <string name="dsh_event_command_run">正在执行命令</string>
+    <string name="dsh_event_command_done">命令已完成</string>
+    <string name="dsh_event_compaction">正在压缩会话上下文</string>
+    <string name="dsh_event_compaction_done">会话上下文已压缩</string>
+    <string name="dsh_event_goal_change">任务目标已更新</string>
+    <string name="dsh_event_model_retry">正在重试模型请求</string>
+    <string name="dsh_event_hook_invoked">正在运行钩子</string>
+    <string name="dsh_event_hook_result">钩子已完成</string>
+    <string name="dsh_event_schedule_change">计划任务已更新</string>
+    <string name="dsh_event_team_update">Agent 团队已更新</string>
+    <string name="dsh_choose_image">选择图片</string>
+    <string name="dsh_choose_file">选择文件</string>
+    <string name="dsh_take_photo">拍照</string>
+    <string name="dsh_image_read_failed">无法读取所选图片</string>
+    <string name="dsh_image_too_large">无法将图片压缩到当前主机允许的范围</string>
+    <string name="dsh_image_adapted">已适配</string>
+    <string name="dsh_image_import_failed">图片导入失败</string>
+  <string name="dsh_upload_as_file">作为文件上传</string>
+    <string name="dsh_agent_preset">Agent 预设</string>
+    <!-- 当前主机提供的只读权限预设。 -->
+    <string name="dsh_permission_read_only">只读</string>
+    <!-- 只读权限说明。 -->
+    <string name="dsh_permission_read_only_detail">只查看文件；更高权限操作需要审批。</string>
+    <string name="dsh_permission_workspace">工作区权限</string>
+    <string name="dsh_permission_full">完全权限</string>
+    <string name="dsh_permission_full_warning">这会允许所选主机在不受工作区限制的情况下执行命令。仅在你信任当前会话和电脑时继续。</string>
+    <string name="dsh_confirm_full_access">启用完全权限</string>
+    <string name="dsh_close">关闭</string>
+    <string name="dsh_image_load_failed">无法显示这张图片。</string>
+    <string name="dsh_parent_folder">上一级文件夹</string>
+    <string name="dsh_new_folder">新建文件夹</string>
+    <string name="dsh_runtime_incompatible">版本不兼容</string>
+    <!-- 紧凑输入框中标明当前目标电脑。 -->
+    <string name="dsh_work_on_host">在 %1$s 上工作</string>
+    <!-- 主机确认计划模式后使用的输入提示。 -->
+    <string name="dsh_plan_prompt">描述任务以生成计划</string>
+    <!-- 计划模式操作名称。 -->
+    <string name="dsh_plan_mode">计划模式</string>
+    <string name="dsh_goal_mode">目标模式</string>
+    <string name="dsh_goal_objective">目标内容</string>
+    <string name="dsh_goal_create">开始目标</string>
+    <string name="dsh_goal_pause">暂停</string>
+    <string name="dsh_goal_resume">继续</string>
+    <string name="dsh_goal_clear">清除</string>
+    <string name="dsh_goal_status">状态：%1$s</string>
+    <string name="dsh_goal_rounds">轮次：%1$d / %2$s</string>
+    <string name="dsh_goal_phase_active">进行中</string>
+    <string name="dsh_goal_phase_paused">已暂停</string>
+    <string name="dsh_goal_phase_blocked">已阻塞</string>
+    <string name="dsh_goal_phase_complete">已完成</string>
+    <string name="dsh_goal_phase_unknown">未知</string>
+    <string name="dsh_compaction_title">上下文已压缩</string>
+    <string name="dsh_compaction_counts">%1$d 项 · %2$d tokens</string>
+    <string name="dsh_compaction_expand">查看摘要</string>
+    <string name="dsh_compaction_unavailable">摘要尚未加载</string>
+    <!-- 已启用计划模式状态按钮。 -->
+    <string name="dsh_plan_active">计划</string>
+    <!-- 斜杠命令输入操作。 -->
+    <string name="dsh_slash_command">斜杠命令</string>
+    <!-- 当前主机及会话诊断面板标题。 -->
+    <string name="dsh_session_status">会话状态</string>
+    <!-- 当前远程项目路径字段。 -->
+    <string name="dsh_project_directory">项目目录</string>
+    <!-- 会话标识字段。 -->
+    <string name="dsh_session_id">会话 ID</string>
+    <!-- 复制当前会话标识操作。 -->
+    <string name="dsh_copy_session_id">复制会话 ID</string>
+    <!-- 复制已渲染助手消息。 -->
+    <string name="dsh_copy_message">复制消息</string>
+    <!-- DSH 服务版本字段。 -->
+    <string name="dsh_version">DSH 版本</string>
+    <!-- 远端操作系统平台字段。 -->
+    <string name="dsh_platform">平台</string>
+    <!-- 状态面板中的模型字段。 -->
+    <string name="dsh_current_model">当前模型</string>
+    <!-- 状态面板中的上下文压力字段。 -->
+    <string name="dsh_context_pressure">上下文压力</string>
+    <!-- 状态面板中的会话统计摘要。 -->
+    <string name="dsh_session_stats">%1$d 轮 · %2$d 步 · LLM %3$s · 工具 %4$s</string>
+    <!-- 打开准确目标电脑的 SSH 终端。 -->
+    <string name="dsh_open_host_terminal">打开当前主机终端</string>
+    <!-- 当前主机最近连接错误字段。 -->
+    <string name="dsh_recent_error">最近连接错误</string>
+    <!-- 无法识别的权限组合。 -->
+    <string name="dsh_permission_custom">自定义权限</string>
+    <!-- 工作区权限说明。 -->
+    <string name="dsh_permission_workspace_detail">仅允许写入当前工作区。</string>
+    <!-- 完全访问权限说明。 -->
+    <string name="dsh_permission_full_detail">允许访问工作区之外的位置，风险较高。</string>
+    <!-- 系统语音转文字操作。 -->
+    <string name="dsh_voice_input">语音输入</string>
+    <!-- 不包含识别正文的语音失败提示。 -->
+    <string name="dsh_voice_failed">语音识别不可用或已取消。</string>
+    <!-- 推理活动行标题。 -->
+    <string name="dsh_reasoning">思考</string>
+    <!-- 会话管理更多菜单说明。 -->
+    <string name="dsh_session_menu">会话操作</string>
+    <!-- 主机状态按钮说明。 -->
+    <string name="dsh_host_status_action">主机与会话状态</string>
+    <!-- 推理强度分区标题。 -->
+    <string name="dsh_reasoning_effort">推理强度</string>
+    <!-- 将停留在历史位置的对话返回到最新事件。 -->
+    <string name="dsh_back_to_latest">回到最新</string>
+    <string name="dsh_todo_title">任务计划</string>
+    <string name="dsh_todo_done">%1$d 已完成</string>
+    <string name="dsh_todo_active">%1$d 进行中</string>
+    <string name="dsh_todo_pending">%1$d 待处理</string>
+    <!-- 隐私保护的通知渠道及通知正文。 -->
+    <string name="dsh_notification_interaction_channel">DSH 审批与提问</string>
+    <string name="dsh_notification_interaction_channel_detail">需要打开准确主机与会话处理的请求。</string>
+    <string name="dsh_notification_task_channel">DSH 任务结果</string>
+    <string name="dsh_notification_task_channel_detail">后台任务完成或失败通知。</string>
+    <string name="dsh_notification_attention_title">DSH 需要处理</string>
+    <string name="dsh_notification_attention_text">%1$s · %2$s · 需要处理</string>
+    <string name="dsh_notification_finished_title">DSH 任务已完成</string>
+    <string name="dsh_notification_failed_title">DSH 任务失败</string>
+    <string name="dsh_notification_task_text">%1$s · %2$s</string>
+    <string name="dsh_notification_private_text">打开 DSH T-remote 查看更新。</string>
+    <string name="dsh_session_sync_plugin">后台会话同步</string>
+    <string name="dsh_session_sync_unknown">DSH 连接后检查状态。</string>
+    <string name="dsh_session_sync_checking">正在检查 mobile-session-sync-v2…</string>
+    <string name="dsh_session_sync_available">可用 · 正在静默缓存全部非归档会话。</string>
+    <string name="dsh_session_sync_missing">插件未安装；普通会话功能仍可使用。</string>
+    <string name="dsh_session_sync_incompatible">插件版本不兼容；普通会话功能仍可使用。</string>
+    <string name="dsh_session_sync_installing">正在上传并安装固定版本包…</string>
+    <string name="dsh_session_sync_restart_required">安装完成。需要显式重启 DSH 后生效。</string>
+    <string name="dsh_session_sync_error">后台同步不可用，可重试或安装固定版本包。</string>
+    <string name="dsh_install_upgrade_plugin">安装 / 升级插件</string>
+    <string name="dsh_confirm_install">确认安装</string>
+    <string name="dsh_install_plugin_confirmation">目标主机：%1$s\nDSH 配置档：%2$s\n插件版本：%3$s\nSHA-256：%4$s\n\n只会上传此固定校验值的软件包，并执行受控的 DSH 插件命令。</string>
+    <string name="dsh_export_diagnostics">导出诊断日志</string>
+    <string name="dsh_export_diagnostics_summary">生成不含聊天正文、命令、主机地址或凭据的隐私安全 ZIP。</string>
+    <string name="dsh_export_diagnostics_progress">正在生成诊断 ZIP…</string>
+    <string name="dsh_export_diagnostics_failed">诊断 ZIP 生成失败，点击重试。</string>
+    <string name="dsh_export_diagnostics_chooser">分享诊断 ZIP</string>
+
+    <!-- 原生远程文件浏览器界面。 -->
+    <string name="dsh_file_browser_title">文件传输</string>
+    <string name="dsh_file_browser_host_workspace">%1$s · %2$s</string>
+    <string name="dsh_file_browser_back_to_session">返回会话</string>
+    <string name="dsh_file_browser_phone_files">手机文件</string>
+    <string name="dsh_file_browser_computer_files">电脑文件</string>
+    <string name="dsh_file_browser_expand_section">展开%1$s</string>
+    <string name="dsh_file_browser_section_expanded">%1$s已展开</string>
+    <string name="dsh_file_browser_no_authorized_directory">尚未授权目录</string>
+    <string name="dsh_file_browser_authorized_directory">已授权目录</string>
+    <string name="dsh_file_browser_authorized_directory_depth">已授权目录 / %1$d 层</string>
+    <string name="dsh_file_browser_choose_phone_directory">选择手机目录</string>
+    <string name="dsh_file_browser_choose_phone_directory_cd">选择手机目录</string>
+    <string name="dsh_file_browser_return_authorized_directory">回到已授权目录</string>
+    <string name="dsh_file_browser_parent_directory">上级目录</string>
+    <string name="dsh_file_browser_refresh">刷新</string>
+    <string name="dsh_file_browser_create_directory">新建文件夹</string>
+    <string name="dsh_file_browser_create_remote_directory">新建远程文件夹</string>
+    <string name="dsh_file_browser_remote_path">远程路径</string>
+    <string name="dsh_file_browser_go">前往</string>
+    <string name="dsh_file_browser_workspace">工作区</string>
+    <string name="dsh_file_browser_home">主目录</string>
+    <string name="dsh_file_browser_no_selection">请选择文件或文件夹</string>
+    <string name="dsh_file_browser_selection_count">已选择 %1$d 项</string>
+    <string name="dsh_file_browser_upload_to_remote">发送到电脑</string>
+    <string name="dsh_file_browser_download_to_phone">发送到手机</string>
+    <string name="dsh_file_browser_confirm_transfer_title">确认传输</string>
+    <string name="dsh_file_browser_confirm_send_to_computer">将“%1$s”发送到电脑的“%2$s”目录？</string>
+    <string name="dsh_file_browser_confirm_send_to_phone">将“%1$s”发送到手机的“%2$s”目录？</string>
+    <string name="dsh_file_browser_selected_item_count">%1$d 个项目</string>
+    <string name="dsh_file_browser_send">发送</string>
+    <string name="dsh_file_browser_directory">文件夹</string>
+    <string name="dsh_file_browser_symlink_not_transferable">符号链接 · V1 不可传输</string>
+    <string name="dsh_file_browser_actions">文件操作</string>
+    <string name="dsh_file_browser_rename">重命名</string>
+    <string name="dsh_file_browser_delete">删除</string>
+    <string name="dsh_file_browser_queue_count">传输队列 · %1$d</string>
+    <string name="dsh_file_browser_clear_finished">清除已完成</string>
+    <string name="dsh_file_browser_uploading">上传</string>
+    <string name="dsh_file_browser_downloading">下载</string>
+    <string name="dsh_file_browser_transfer_summary">%1$s · %2$d%% · %3$s</string>
+    <string name="dsh_file_browser_pause">暂停</string>
+    <string name="dsh_file_browser_resume">继续</string>
+    <string name="dsh_file_browser_retry">重试</string>
+    <string name="dsh_file_browser_cancel">取消</string>
+    <string name="dsh_file_browser_apply_to_batch">应用到当前批次</string>
+    <string name="dsh_file_browser_overwrite">覆盖</string>
+    <string name="dsh_file_browser_keep_both">保留两份</string>
+    <string name="dsh_file_browser_skip">跳过</string>
+    <string name="dsh_file_browser_state_queued">排队中</string>
+    <string name="dsh_file_browser_state_running">传输中</string>
+    <string name="dsh_file_browser_state_paused">已暂停</string>
+    <string name="dsh_file_browser_state_waiting_conflict">等待处理同名冲突</string>
+    <string name="dsh_file_browser_state_completed">已完成</string>
+    <string name="dsh_file_browser_state_skipped">已跳过</string>
+    <string name="dsh_file_browser_state_cancelled">已取消</string>
+    <string name="dsh_file_browser_state_failed">失败</string>
+    <string name="dsh_file_browser_create_phone_directory">在手机端新建文件夹</string>
+    <string name="dsh_file_browser_create_remote_directory_title">在远程端新建文件夹</string>
+    <string name="dsh_file_browser_rename_title">重命名</string>
+    <string name="dsh_file_browser_delete_selected">删除所选内容？</string>
+    <string name="dsh_file_browser_confirm_permanent_delete">确认永久删除</string>
+    <string name="dsh_file_browser_delete_first_step">将删除 %1$d 项。请再次确认后继续。</string>
+    <string name="dsh_file_browser_delete_permanent">删除后无法恢复。%1$s</string>
+    <string name="dsh_file_browser_delete_directory_warning">文件夹及其全部内容会被递归删除。</string>
+    <string name="dsh_file_browser_confirm_delete">永久删除</string>
+    <string name="dsh_file_browser_continue">继续</string>
+    <string name="dsh_file_browser_confirm">确定</string>
+    <string name="dsh_file_browser_operation_failed">文件操作失败</string>
+    <string name="dsh_file_browser_phone_list_failed">无法读取手机目录</string>
+    <string name="dsh_file_browser_remote_list_failed">无法读取远程目录</string>
+    <string name="dsh_file_browser_phone_permission_failed">无法持久保存手机目录授权</string>
+    <string name="dsh_file_browser_protocol_unavailable">文件浏览器协议不可用</string>
+    <string name="dsh_file_browser_transfer_start_failed">无法启动文件传输</string>
+    <string name="dsh_file_browser_phone_create_failed">无法新建手机文件夹</string>
+    <string name="dsh_file_browser_create_failed">新建文件夹失败</string>
+    <string name="dsh_file_browser_phone_rename_failed">手机文件重命名失败</string>
+    <string name="dsh_file_browser_rename_failed">重命名失败</string>
+    <string name="dsh_file_browser_phone_delete_failed">手机文件删除失败</string>
+    <string name="dsh_file_browser_delete_failed">删除失败</string>
+    <string name="dsh_file_browser_ssh_user">SSH 用户：%1$s</string>
+    <string name="dsh_file_browser_process_user">DSH 运行用户：%1$s</string>
+    <string name="dsh_file_browser_user_mismatch">文件权限按 DSH 运行用户 %1$s，而非 SSH 用户 %2$s。</string>
+    <string name="dsh_file_browser_bytes">%1$d B</string>
+    <string name="dsh_file_browser_kib">%1$.1f KiB</string>
+    <string name="dsh_file_browser_mib">%1$.1f MiB</string>
+    <string name="dsh_file_browser_gib">%1$.1f GiB</string>
+    <string name="dsh_notification_file_transfer_attention_title">文件传输需要处理</string>
+    <string name="dsh_notification_file_transfer_completed_title">文件传输已完成</string>
+    <string name="dsh_notification_file_transfer_failed_title">文件传输失败</string>
+    <string name="dsh_notification_file_transfer_text">打开该 DSH 会话查看文件传输状态。</string>
+
+</resources>

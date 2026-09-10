@@ -1,0 +1,63 @@
+<?xml version='1.0' encoding='utf-8'?>
+<issues format="6" by="lint 9.2.1" type="baseline" client="gradle" dependencies="false" name="AGP (9.2.1)" variant="all" version="9.2.1">
+    <issue id="NewApi" message="`android:windowLightNavigationBar` requires API level 27 (current min is 26)" errorLine1="  &lt;item name=&quot;android:windowLightNavigationBar&quot;&gt;false&lt;/item&gt;" errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/res/values/styles.xml" line="34" column="9" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                        context.getString(" errorLine2="                        ^">
+        <location file="src/main/java/org/connectbot/ui/screens/colors/ColorsScreen.kt" line="114" column="25" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                        context.getString(" errorLine2="                        ^">
+        <location file="src/main/java/org/connectbot/ui/screens/colors/ColorsScreen.kt" line="123" column="25" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                        context.getString(" errorLine2="                        ^">
+        <location file="src/main/java/org/connectbot/ui/screens/colors/ColorsScreen.kt" line="152" column="25" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                        context.getString(R.string.error_invalid_json)," errorLine2="                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/colors/ColorsScreen.kt" line="161" column="25" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                        context.getString(" errorLine2="                        ^">
+        <location file="src/main/java/org/connectbot/ui/screens/colors/ColorsScreen.kt" line="167" column="25" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                        context.getString(" errorLine2="                        ^">
+        <location file="src/main/java/org/connectbot/ui/screens/colors/ColorsScreen.kt" line="193" column="25" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                            context.getString(" errorLine2="                            ^">
+        <location file="src/main/java/org/connectbot/ui/screens/hostlist/HostListScreen.kt" line="145" column="29" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                        context.getString(R.string.export_hosts_failed, e.message)," errorLine2="                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/hostlist/HostListScreen.kt" line="156" column="25" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                        context.getString(R.string.import_hosts_failed, e.message)," errorLine2="                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/hostlist/HostListScreen.kt" line="183" column="25" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="            exportLauncher.launch(context.getString(R.string.export_hosts_filename))" errorLine2="                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/hostlist/HostListScreen.kt" line="202" column="35" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                context.getString(" errorLine2="                ^">
+        <location file="src/main/java/org/connectbot/ui/screens/hostlist/HostListScreen.kt" line="211" column="17" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="            .setTitle(context.getString(R.string.pubkey_biometric_prompt_title))" errorLine2="                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/components/PromptDialogs.kt" line="78" column="23" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="            .setSubtitle(context.getString(R.string.pubkey_biometric_prompt_subtitle, prompt.keyNickname))" errorLine2="                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/components/PromptDialogs.kt" line="79" column="26" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="            .setNegativeButtonText(context.getString(R.string.delete_neg))" errorLine2="                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/components/PromptDialogs.kt" line="80" column="36" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                    title = context.getString(R.string.pubkey_biometric_prompt_title)," errorLine2="                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/pubkeylist/PubkeyListScreen.kt" line="205" column="29" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                    subtitle = context.getString(R.string.pubkey_biometric_prompt_subtitle, pubkey.nickname)," errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/pubkeylist/PubkeyListScreen.kt" line="206" column="32" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                    negativeButtonText = context.getString(android.R.string.cancel)," errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/pubkeylist/PubkeyListScreen.kt" line="207" column="42" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                viewModel.onBiometricError(context.getString(R.string.pubkey_biometric_not_available))" errorLine2="                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/pubkeylist/PubkeyListScreen.kt" line="211" column="44" />
+    </issue>
+    <issue id="LocalContextGetResourceValueCall" message="Querying resource values using LocalContext.current" errorLine1="                Intent.createChooser(share, context.getString(R.string.dsh_export_diagnostics_chooser))," errorLine2="                                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location file="src/main/java/org/connectbot/ui/screens/settings/SettingsScreen.kt" line="120" column="45" />
+    </issue>
+</issues>

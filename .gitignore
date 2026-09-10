@@ -1,0 +1,57 @@
+# translation artifacts
+launchpad-*.tar.gz
+
+# local config files
+local.properties
+
+# working files
+*~
+__pycache__/
+
+# OS X sucks
+.DS_Store
+
+# SublimeText working files
+*.sublime-project
+*.sublime-workspace
+
+# Android Studio
+.gradle/
+.kotlin/
+build/
+
+# local device validation artifacts and credentials
+/artifacts/device/
+/test-artifacts/
+/docs/assets/host-setup/raw/
+/tools/*.xml
+/tools/android-device-allowlist.json
+*.apk
+*.aab
+*.jks
+*.keystore
+gradle-signing.properties
+.codex/
+/AGENTS.md
+/design-qa.md
+/tools/build-host-setup-doc-assets.py
+.env
+.env.*
+*.pem
+*.key
+*.ppk
+/app/src/main/res/raw/dsh_mobile_session_sync_*.tgz
+/docs/assets/host-setup/
+
+# Android gradle native build
+\.externalNativeBuild/
+
+# keep code style
+.idea/*
+!.idea/codeStyles/
+!.idea/copyright/
+
+**/.cxx
+
+# Jenkinsfile-runner
+\.jenkinsfile-runner/

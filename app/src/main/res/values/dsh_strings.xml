@@ -1,0 +1,534 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Primary system label in the cold-start visual sequence. -->
+    <string name="dsh_startup_system_label">DSH T-REMOTE</string>
+    <!-- Secondary runtime label in the cold-start visual sequence. -->
+    <string name="dsh_startup_channel_label">MULTI-HOST CONTROL // SECURE SHELL</string>
+    <!-- Compact industrial subtitle in the DSH home masthead. -->
+    <string name="dsh_home_kicker">MULTI-HOST OPERATIONS // SECURE SHELL</string>
+    <!-- Signal-yellow device badge in the DSH home masthead. -->
+    <string name="dsh_home_node_badge">Mobile node</string>
+    <!-- Small home-header metrics. -->
+    <string name="dsh_metric_hosts">HOSTS</string>
+    <string name="dsh_metric_live">LIVE</string>
+    <string name="dsh_metric_link">LINK</string>
+    <!-- Industrial section labels used by the four home tabs. -->
+    <string name="dsh_section_sessions">Session feed</string>
+    <string name="dsh_section_terminals">Active channels</string>
+    <string name="dsh_section_hosts">Host registry</string>
+    <string name="dsh_section_settings">System control</string>
+    <!-- Host-card sequence, count, and route labels. -->
+    <string name="dsh_host_index">NODE %1$02d</string>
+    <string name="dsh_host_count">%1$d HOSTS</string>
+    <string name="dsh_host_route">ROUTE // %1$s</string>
+    <!-- Bottom navigation label for aggregated DSH sessions. -->
+    <string name="dsh_tab_sessions">Sessions</string>
+    <!-- Bottom navigation label for live SSH terminal channels. -->
+    <string name="dsh_tab_terminals">Terminals</string>
+    <!-- Bottom navigation label for configured remote computers. -->
+    <string name="dsh_tab_hosts">Hosts</string>
+    <!-- Bottom navigation label for application settings. -->
+    <string name="dsh_tab_settings">Settings</string>
+    <!-- Accessibility label and action text for adding a remote computer. -->
+    <string name="dsh_add_host">Add host</string>
+    <!-- Empty-state title shown before DSH sessions have been loaded. -->
+    <string name="dsh_sessions_empty_title">No DSH sessions yet</string>
+    <!-- Empty-state detail shown when no SSH hosts are configured. -->
+    <string name="dsh_sessions_empty_no_hosts">Add a computer to start a DSH or SSH connection.</string>
+    <!-- Empty-state detail shown while configured hosts are not connected to DSH. -->
+    <string name="dsh_sessions_empty_connect">Connect a host to load its DSH sessions.</string>
+    <!-- Empty-state title for the terminal tab. -->
+    <string name="dsh_terminals_empty_title">No active terminals</string>
+    <!-- Empty-state detail for the terminal tab. -->
+    <string name="dsh_terminals_empty_detail">Open a configured host to create an SSH terminal.</string>
+    <!-- Empty-state title for the host tab. -->
+    <string name="dsh_hosts_empty_title">No computers configured</string>
+    <!-- Empty-state detail for the host tab. -->
+    <string name="dsh_hosts_empty_detail">Add a Tailnet peer or a direct SSH host.</string>
+    <!-- Status label for a host with a live terminal connection. -->
+    <string name="dsh_status_connected">Connected</string>
+    <!-- Status label for a host without a live terminal connection. -->
+    <string name="dsh_status_disconnected">Offline</string>
+    <!-- Status label for a session feature that is available but currently disabled. -->
+    <string name="dsh_plan_inactive">Off</string>
+    <!-- Action opening the inherited advanced SSH host manager. -->
+    <string name="dsh_manage_ssh_hosts">Advanced SSH host manager</string>
+    <!-- Supporting descriptions for the three system-control cards. -->
+    <string name="dsh_manage_ssh_hosts_detail">KEYS // PROFILES // PORT FORWARDS</string>
+    <!-- Action opening application settings. -->
+    <string name="dsh_open_settings">Open settings</string>
+    <string name="dsh_open_settings_detail">DISPLAY // SECURITY // TERMINAL</string>
+    <!-- Disclosure summary shown before embedded Tailnet onboarding is available. -->
+    <string name="dsh_tailnet_disclosure_summary">Embedded Tailnet connectivity runs in userspace and follows Tailscale operational logging behavior. Consent is required before it starts.</string>
+    <!-- Opens another independent PTY channel for the current SSH host. -->
+    <string name="dsh_new_terminal">New terminal</string>
+    <!-- Tab title for one of several terminals connected to the same host. -->
+    <string name="dsh_terminal_tab">%1$s · %2$d</string>
+    <!-- Terminal group subtitle showing the number of live or reattachable PTYs. -->
+    <string name="dsh_terminal_count">%1$d active terminals</string>
+    <!-- Automatic ordinal name for one PTY inside a Host terminal group. -->
+    <string name="dsh_terminal_number">Terminal %1$d</string>
+    <!-- Action that creates a new SSH PTY for a specific Host. -->
+    <string name="dsh_terminal_new">New terminal</string>
+    <!-- Empty state inside an expanded Host terminal group. -->
+    <string name="dsh_terminal_none">No active terminals</string>
+    <!-- Terminal connection state after the SSH session is open. -->
+    <string name="dsh_terminal_online">Online</string>
+    <!-- Terminal connection state while SSH is being established. -->
+    <string name="dsh_terminal_connecting">Connecting</string>
+    <!-- Terminal connection state during the network grace period. -->
+    <string name="dsh_terminal_network_recovery">Network recovery</string>
+    <!-- Terminal connection state when the PTY can be reconnected. -->
+    <string name="dsh_terminal_reconnectable">Disconnected · reconnect available</string>
+    <!-- Fallback terminal connection state before a final state is known. -->
+    <string name="dsh_terminal_waiting">Waiting</string>
+    <!-- Title shown when an exact terminal ID no longer exists. -->
+    <string name="dsh_terminal_ended">This terminal has ended</string>
+    <!-- Explanation shown when an exact terminal ID no longer exists. -->
+    <string name="dsh_terminal_ended_detail">The selected PTY no longer exists. Open a new terminal or go back.</string>
+    <!-- Content description for a screen-level overflow menu. -->
+    <string name="dsh_more_actions">More actions</string>
+    <!-- Host screen action that opens the legacy advanced SSH manager. -->
+    <string name="dsh_advanced_host_manager">Advanced SSH host management</string>
+    <!-- Host list subtitle with route, DSH state, and terminal count. -->
+    <string name="dsh_host_summary">%1$s · DSH %2$s · %3$d terminals</string>
+    <!-- Explicit Host action that may connect or start the DSH Runtime. -->
+    <string name="dsh_connect_retry_dsh">Connect / retry DSH</string>
+    <!-- Label for the configured Direct or Tailnet route. -->
+    <string name="dsh_host_route_label">Route</string>
+    <!-- Label for the configured SSH destination. -->
+    <string name="dsh_host_endpoint">SSH endpoint</string>
+    <!-- Label for the loopback DSH service port. -->
+    <string name="dsh_host_dsh_port">DSH port</string>
+    <!-- Label for the confirmed SSH host-key fingerprint. -->
+    <string name="dsh_host_fingerprint">SSH fingerprint</string>
+    <!-- Placeholder when no SSH host key has been confirmed. -->
+    <string name="dsh_not_confirmed">Not confirmed</string>
+    <!-- Label for the number of live or reattachable Host terminals. -->
+    <string name="dsh_host_terminals">Active terminals</string>
+    <!-- Label for the most recent DSH Runtime error. -->
+    <string name="dsh_host_recent_error">Recent DSH error</string>
+    <!-- Heading for side-effect-bounded Host diagnostics. -->
+    <string name="dsh_diagnostics">Connection diagnostics</string>
+    <!-- Action that opens the Host editor. -->
+    <string name="dsh_edit_host">Edit host</string>
+    <!-- Action and dialog title for removing a Host registration. -->
+    <string name="dsh_delete_host">Delete host</string>
+    <!-- Confirmation that Host removal does not delete remote files. -->
+    <string name="dsh_delete_host_confirm">Delete the registration for %1$s? Remote files will not be deleted.</string>
+    <!-- Diagnostic row state before the first test. -->
+    <string name="dsh_diagnostic_not_run">Not tested</string>
+    <!-- Action that starts one selected diagnostic. -->
+    <string name="dsh_run_test">Test</string>
+    <!-- Name of the Android validated-network diagnostic. -->
+    <string name="dsh_diagnostic_network">Network</string>
+    <!-- Name of the Tailnet state and peer diagnostic. -->
+    <string name="dsh_diagnostic_tailnet">Tailnet</string>
+    <!-- Name of the SSH authentication-only diagnostic. -->
+    <string name="dsh_diagnostic_ssh">SSH authentication</string>
+    <!-- Name of the DSH host.describe diagnostic. -->
+    <string name="dsh_diagnostic_dsh">DSH Runtime</string>
+    <!-- Successful diagnostic status label. -->
+    <string name="dsh_diagnostic_success">Passed</string>
+    <!-- Diagnostic status requiring user interaction. -->
+    <string name="dsh_diagnostic_action_required">Action required</string>
+    <!-- Failed diagnostic status label. -->
+    <string name="dsh_diagnostic_failed">Failed</string>
+    <!-- Diagnostic summary with status, safe detail, and duration. -->
+    <string name="dsh_diagnostic_result">%1$s · %2$s · %3$d ms</string>
+    <!-- Safe detail for successful SSH authentication without a PTY. -->
+    <string name="dsh_diag_ssh_authenticated">Authenticated without opening a PTY</string>
+    <!-- Safe detail for a fingerprint or credential prompt. -->
+    <string name="dsh_diag_auth_required">Confirm the fingerprint or provide credentials in a normal terminal first</string>
+    <!-- Safe detail for a compatible DSH host.describe response. -->
+    <string name="dsh_diag_dsh_compatible">Compatible host.describe response</string>
+    <!-- Safe detail for incompatible DSH protocol or platform. -->
+    <string name="dsh_diag_dsh_incompatible">DSH protocol or platform is incompatible</string>
+    <!-- Safe detail for an online configured Tailnet peer. -->
+    <string name="dsh_diag_tailnet_online">Configured Tailnet peer is online</string>
+    <!-- Safe detail when Tailscale setup or authorization is required. -->
+    <string name="dsh_diag_tailnet_action">Tailscale setup or authorization is required</string>
+    <!-- Safe detail when Android has no active network. -->
+    <string name="dsh_diag_network_unavailable">No active Android network</string>
+    <!-- Safe detail when Android is connected but did not validate the network. -->
+    <string name="dsh_diag_network_not_validated">Connected, but Android did not validate this network</string>
+    <!-- Safe detail when Android has a validated default network. -->
+    <string name="dsh_diag_network_validated">Android default network is validated</string>
+    <!-- Fallback safe detail for a failed diagnostic. -->
+    <string name="dsh_diag_generic_failure">Test could not complete</string>
+    <!-- Compact DSH Runtime phase shown in Host summaries. -->
+    <string name="dsh_status_online">online</string>
+    <!-- Compact DSH Runtime phase while connecting. -->
+    <string name="dsh_status_connecting">connecting</string>
+    <!-- Compact DSH Runtime phase while reconnecting. -->
+    <string name="dsh_status_reconnecting">reconnecting</string>
+    <!-- Compact DSH Runtime phase for protocol incompatibility. -->
+    <string name="dsh_status_incompatible">incompatible</string>
+    <!-- Compact DSH Runtime phase for an error. -->
+    <string name="dsh_status_error">error</string>
+    <!-- Compact DSH Runtime phase while disconnected. -->
+    <string name="dsh_status_offline">offline</string>
+    <!-- Settings category containing network and Tailnet controls. -->
+    <string name="dsh_settings_connection">Connection</string>
+    <!-- Settings summary for the Tailnet configuration entry. -->
+    <string name="dsh_tailnet_settings_summary">Sign in, inspect peers, and configure Tailnet routing</string>
+    <!-- Terminal error when a Tailnet route is configured with an unsupported jump host. -->
+    <string name="dsh_tailnet_proxyjump_unsupported">Tailnet routes cannot be combined with ProxyJump.</string>
+    <!-- Terminal error when a Tailnet-backed host has no stable peer identity. -->
+    <string name="dsh_tailnet_peer_missing">Tailnet peer identity is missing.</string>
+    <!-- Generic, sanitized Tailnet route failure shown in the terminal. -->
+    <string name="dsh_tailnet_route_failed">Tailnet connection failed: %1$s</string>
+    <!-- Title for DSH and remote routing fields in the SSH host editor. -->
+    <string name="dsh_host_settings_title">DSH T-remote</string>
+    <!-- Label for choosing direct TCP or embedded Tailnet routing. -->
+    <string name="dsh_connection_route">Connection route</string>
+    <string name="dsh_route_direct">Direct SSH</string>
+    <string name="dsh_route_tailnet">Embedded Tailnet</string>
+    <!-- Stable Tailscale node identity, not a mutable IP address. -->
+    <string name="dsh_tailnet_peer_id">Tailnet peer ID</string>
+    <string name="dsh_tailnet_peer_id_summary">Use the stable peer identity returned by the embedded Tailnet peer list.</string>
+    <!-- Remote loopback port where DSH web is listening. -->
+    <string name="dsh_service_port">DSH service port</string>
+    <string name="dsh_background_sync">Background session sync</string>
+    <string name="dsh_background_sync_summary">Keep this Host connected and silently cache all active sessions</string>
+    <!-- Terminal reconnect policy. -->
+    <string name="dsh_terminal_restore">Terminal restore</string>
+    <string name="dsh_terminal_restore_shell">Normal shell</string>
+    <string name="dsh_terminal_restore_tmux">Attach with tmux</string>
+    <!-- Per-host default DSH presentation. -->
+    <string name="dsh_surface_native">Native</string>
+    <string name="dsh_connect_native">Connect DSH</string>
+    <string name="dsh_runtime_connecting">Connecting…</string>
+    <string name="dsh_runtime_online">DSH online</string>
+    <string name="dsh_new_session">New session</string>
+    <string name="dsh_prompt_queue">Queue</string>
+    <string name="dsh_prompt_steer">Steer</string>
+    <string name="dsh_prompt_placeholder">Message DSH on this host</string>
+    <string name="dsh_send_prompt">Send prompt</string>
+    <string name="dsh_message_sending">Sending</string>
+    <!-- Shown when the connection ended before the client could determine whether the prompt arrived. -->
+    <string name="dsh_message_delivery_unknown">Delivery not confirmed</string>
+    <string name="dsh_model_selecting">Waiting for model selection</string>
+    <!-- Shown while the current Host's model catalog has not returned yet. -->
+    <string name="dsh_model_loading">Reading model…</string>
+    <!-- Shown after model selection has waited for the target Host for more than three seconds. -->
+    <string name="dsh_model_waiting_long">Still waiting for the target host to confirm</string>
+    <string name="dsh_cancel_session">Cancel current task</string>
+    <string name="dsh_approve">Approve</string>
+    <string name="dsh_deny">Deny</string>
+    <string name="dsh_answer">Answer</string>
+    <string name="dsh_answer_placeholder">Type your answer</string>
+    <string name="dsh_question_previous">Previous</string>
+    <string name="dsh_question_next">Next</string>
+    <string name="dsh_question_skip">Skip</string>
+    <string name="dsh_question_unanswered">Select an option or enter an answer</string>
+    <string name="dsh_question_incomplete">Complete or skip every question before submitting</string>
+    <string name="dsh_question_invalid">The question payload is invalid</string>
+    <!-- Status shown while an approval or question response is awaiting the Host receipt. -->
+    <string name="dsh_interaction_sending">Sending…</string>
+    <string name="dsh_model_select">Select model</string>
+    <!-- Opens the embedded Tailnet onboarding and peer list. -->
+    <string name="dsh_tailnet_setup_action">Set up embedded Tailnet</string>
+    <string name="dsh_tailnet_setup_detail">USERSPACE MESH // PEER REGISTRY</string>
+    <string name="dsh_tailnet_setup_title">Embedded Tailnet</string>
+    <string name="dsh_tailnet_disclosure_title">Privacy notice</string>
+    <string name="dsh_tailnet_disclosure_detail">The embedded Tailscale node uses userspace networking and does not install a VPN. Tailscale operational logs remain enabled and may be uploaded by its official runtime. DSH T-remote adds no analytics and does not send SSH users, commands, conversations, authorization URLs, proxy credentials, or keys to its logs.</string>
+    <string name="dsh_tailnet_consent_start">I understand — start Tailnet</string>
+    <string name="dsh_tailnet_start">Start Tailnet</string>
+    <string name="dsh_tailnet_authorize">Authorize in browser</string>
+    <string name="dsh_tailnet_authorize_summary">After authorization, return here. Login status is refreshed automatically.</string>
+    <string name="dsh_tailnet_refresh">Refresh Tailnet status</string>
+    <string name="dsh_tailnet_status">Status: %1$s</string>
+    <string name="dsh_tailnet_error">Tailnet operation failed (%1$s).</string>
+    <string name="dsh_tailnet_peers">Tailnet peers</string>
+    <string name="dsh_tailnet_no_peers">No Tailnet peers are visible.</string>
+    <string name="dsh_tailnet_peer_online">Online</string>
+    <string name="dsh_tailnet_peer_offline">Offline</string>
+    <string name="dsh_tailnet_add_peer">Add SSH host</string>
+    <string name="dsh_tailnet_logout">Log out and delete local Tailnet state</string>
+    <!-- Compact native project-tree and conversation actions. -->
+    <string name="dsh_ok">OK</string>
+    <string name="dsh_cancel">Cancel</string>
+    <string name="dsh_save">Save</string>
+    <string name="dsh_remove">Remove</string>
+    <string name="dsh_error_title">Error</string>
+    <string name="dsh_choose_host">Choose a host</string>
+    <string name="dsh_add_project">Add project</string>
+    <string name="dsh_search_current_host">Search this host</string>
+    <string name="dsh_sort">Sort</string>
+    <string name="dsh_sort_recent">Recently updated</string>
+    <string name="dsh_sort_manual">Manual order</string>
+    <string name="dsh_show_archived">Show archived sessions</string>
+    <string name="dsh_hide_archived">Hide archived sessions</string>
+    <string name="dsh_archived">Archived</string>
+    <string name="dsh_offline_cached">Offline · showing encrypted cache</string>
+    <string name="dsh_host_offline">Host is offline</string>
+    <string name="dsh_retry">Retry</string>
+    <string name="dsh_no_search_results">No matching sessions</string>
+    <!-- Labels fallback results when remote session search failed. -->
+    <string name="dsh_search_local_cache">Local cache results</string>
+    <string name="dsh_no_projects">No projects on this host</string>
+    <string name="dsh_running_sessions">%1$d running</string>
+    <string name="dsh_session_running_status">Session running</string>
+    <string name="dsh_session_waiting_approval">Waiting for approval</string>
+    <string name="dsh_session_waiting_answer">Waiting for answer</string>
+    <string name="dsh_show_remaining_sessions">Show remaining %1$d sessions</string>
+    <string name="dsh_rename_project">Rename project</string>
+    <string name="dsh_remove_project_registration">Remove project registration</string>
+    <string name="dsh_remove_project_explanation">This only removes the project from DSH. The remote folder and all files remain untouched.</string>
+    <string name="dsh_rename_session">Rename session</string>
+    <string name="dsh_fork_session">Fork session</string>
+    <string name="dsh_fork_from_message">Fork here</string>
+    <string name="dsh_archive_session">Archive session</string>
+    <string name="dsh_restore_session">Restore session</string>
+    <string name="dsh_move_up">Move up</string>
+    <string name="dsh_move_down">Move down</string>
+    <string name="dsh_queue_count">%1$d queued</string>
+    <string name="dsh_queue_edit">Edit queued message</string>
+    <string name="dsh_queue_steer">Steer now</string>
+    <string name="dsh_queue_non_text">Queued attachment</string>
+    <string name="dsh_queue_empty">Queued message</string>
+    <string name="dsh_load_older">Load older messages</string>
+    <string name="dsh_streaming">Receiving…</string>
+    <string name="dsh_turn_running">Deep diving...</string>
+    <string name="dsh_turn_running_seconds">%1$d sec</string>
+    <string name="dsh_turn_running_minutes">%1$d min %2$02d sec</string>
+    <string name="dsh_unknown_event">Unsupported event: %1$s</string>
+    <string name="dsh_event_approval_asked">Approval requested</string>
+    <string name="dsh_event_approval_decided">Approval handled</string>
+    <string name="dsh_event_approval_allowed_once">Approval allowed once</string>
+    <string name="dsh_event_approval_allowed">Approval allowed</string>
+    <string name="dsh_event_approval_rejected">Approval rejected</string>
+    <string name="dsh_event_approval_cancelled">Approval cancelled</string>
+    <string name="dsh_tool_approval_cancelled">Approval for elevated access was cancelled</string>
+    <string name="dsh_tool_approval_rejected">Approval for elevated access was rejected</string>
+    <string name="dsh_tool_failed">Tool failed</string>
+    <string name="dsh_event_command_run">Running command</string>
+    <string name="dsh_event_command_done">Command completed</string>
+    <string name="dsh_event_compaction">Compacting conversation context</string>
+    <string name="dsh_event_compaction_done">Conversation context compacted</string>
+    <string name="dsh_event_goal_change">Task goal updated</string>
+    <string name="dsh_event_model_retry">Retrying model request</string>
+    <string name="dsh_event_hook_invoked">Running hook</string>
+    <string name="dsh_event_hook_result">Hook completed</string>
+    <string name="dsh_event_schedule_change">Schedule updated</string>
+    <string name="dsh_event_team_update">Agent team updated</string>
+    <string name="dsh_choose_image">Choose image</string>
+    <string name="dsh_choose_file">Choose file</string>
+    <string name="dsh_take_photo">Take photo</string>
+    <string name="dsh_image_read_failed">Unable to read the selected image</string>
+    <string name="dsh_image_too_large">Unable to compress the image to the current Host limit</string>
+    <string name="dsh_image_adapted">Adapted</string>
+    <string name="dsh_image_import_failed">Image import failed</string>
+  <string name="dsh_upload_as_file">Upload as file</string>
+    <string name="dsh_agent_preset">Agent</string>
+    <!-- Read-only permission preset offered by the current Host. -->
+    <string name="dsh_permission_read_only">Read only</string>
+    <!-- Read-only permission explanation. -->
+    <string name="dsh_permission_read_only_detail">Inspect files without changing them; wider operations require approval.</string>
+    <string name="dsh_permission_workspace">Workspace access</string>
+    <string name="dsh_permission_full">Full access</string>
+    <string name="dsh_permission_full_warning">This lets the selected host run commands without workspace confinement. Only continue when you trust this session and computer.</string>
+    <string name="dsh_confirm_full_access">Enable full access</string>
+    <string name="dsh_close">Close</string>
+    <string name="dsh_image_load_failed">This image could not be displayed.</string>
+    <string name="dsh_parent_folder">Parent folder</string>
+    <string name="dsh_new_folder">New folder</string>
+    <string name="dsh_runtime_incompatible">Incompatible</string>
+    <!-- Compact composer placeholder that names the active computer. -->
+    <string name="dsh_work_on_host">Work on %1$s</string>
+    <!-- Prompt shown while the host confirms plan mode. -->
+    <string name="dsh_plan_prompt">Describe the task to build a plan</string>
+    <!-- Plan-mode action label. -->
+    <string name="dsh_plan_mode">Plan mode</string>
+    <string name="dsh_goal_mode">Goal</string>
+    <string name="dsh_goal_objective">Goal objective</string>
+    <string name="dsh_goal_create">Start goal</string>
+    <string name="dsh_goal_pause">Pause</string>
+    <string name="dsh_goal_resume">Resume</string>
+    <string name="dsh_goal_clear">Clear</string>
+    <string name="dsh_goal_status">Status: %1$s</string>
+    <string name="dsh_goal_rounds">Rounds: %1$d / %2$s</string>
+    <string name="dsh_goal_phase_active">Active</string>
+    <string name="dsh_goal_phase_paused">Paused</string>
+    <string name="dsh_goal_phase_blocked">Blocked</string>
+    <string name="dsh_goal_phase_complete">Complete</string>
+    <string name="dsh_goal_phase_unknown">Unknown</string>
+    <string name="dsh_compaction_title">Context compressed</string>
+    <string name="dsh_compaction_counts">%1$d items · %2$d tokens</string>
+    <string name="dsh_compaction_expand">View summary</string>
+    <string name="dsh_compaction_unavailable">Summary not loaded</string>
+    <!-- Enabled plan-mode chip. -->
+    <string name="dsh_plan_active">Plan</string>
+    <!-- Slash-command composer action. -->
+    <string name="dsh_slash_command">Slash command</string>
+    <!-- Current host/session diagnostics title. -->
+    <string name="dsh_session_status">Session status</string>
+    <!-- Current remote project path label. -->
+    <string name="dsh_project_directory">Project directory</string>
+    <!-- Session identifier label. -->
+    <string name="dsh_session_id">Session ID</string>
+    <!-- Copy current session identifier action. -->
+    <string name="dsh_copy_session_id">Copy session ID</string>
+    <!-- Copy a rendered assistant message. -->
+    <string name="dsh_copy_message">Copy message</string>
+    <!-- DSH service version label. -->
+    <string name="dsh_version">DSH version</string>
+    <!-- Remote operating-system platform label. -->
+    <string name="dsh_platform">Platform</string>
+    <!-- Model label in the status panel. -->
+    <string name="dsh_current_model">Current model</string>
+    <!-- Context-pressure label in the status panel. -->
+    <string name="dsh_context_pressure">Context pressure</string>
+    <!-- Session-statistics label in the status panel. -->
+    <string name="dsh_session_stats">%1$d turns · %2$d steps · LLM %3$s · tools %4$s</string>
+    <!-- Opens the exact target computer's SSH terminal. -->
+    <string name="dsh_open_host_terminal">Open host terminal</string>
+    <!-- Current host error label. -->
+    <string name="dsh_recent_error">Recent connection error</string>
+    <!-- Generic custom permission label. -->
+    <string name="dsh_permission_custom">Custom permission</string>
+    <!-- Workspace permission explanation. -->
+    <string name="dsh_permission_workspace_detail">Limit writes to the current workspace.</string>
+    <!-- Full-access permission explanation. -->
+    <string name="dsh_permission_full_detail">Allow access outside the workspace. High risk.</string>
+    <!-- Speech-recognition microphone action. -->
+    <string name="dsh_voice_input">Voice input</string>
+    <!-- Speech-recognition failure shown without exposing captured content. -->
+    <string name="dsh_voice_failed">Voice recognition was unavailable or cancelled.</string>
+    <!-- Reasoning activity row title. -->
+    <string name="dsh_reasoning">Think</string>
+    <!-- Session-management overflow menu description. -->
+    <string name="dsh_session_menu">Session actions</string>
+    <!-- Host-status button description. -->
+    <string name="dsh_host_status_action">Host and session status</string>
+    <!-- Reasoning effort section label. -->
+    <string name="dsh_reasoning_effort">Reasoning effort</string>
+    <!-- Returns a scrolled conversation to its newest event. -->
+    <string name="dsh_back_to_latest">Latest</string>
+    <string name="dsh_todo_title">Plan</string>
+    <string name="dsh_todo_done">%1$d done</string>
+    <string name="dsh_todo_active">%1$d in progress</string>
+    <string name="dsh_todo_pending">%1$d pending</string>
+    <!-- Privacy-preserving notification channels and contents. -->
+    <string name="dsh_notification_interaction_channel">DSH approvals and questions</string>
+    <string name="dsh_notification_interaction_channel_detail">Requests that require opening the exact host session.</string>
+    <string name="dsh_notification_task_channel">DSH task results</string>
+    <string name="dsh_notification_task_channel_detail">Completion and failure notices for background tasks.</string>
+    <string name="dsh_notification_attention_title">DSH needs attention</string>
+    <string name="dsh_notification_attention_text">%1$s · %2$s · action required</string>
+    <string name="dsh_notification_finished_title">DSH task finished</string>
+    <string name="dsh_notification_failed_title">DSH task failed</string>
+    <string name="dsh_notification_task_text">%1$s · %2$s</string>
+    <string name="dsh_notification_private_text">Open DSH T-remote to view this update.</string>
+    <string name="dsh_session_sync_plugin">Background session sync</string>
+    <string name="dsh_session_sync_unknown">Status will be checked after DSH connects.</string>
+    <string name="dsh_session_sync_checking">Checking mobile-session-sync-v2…</string>
+    <string name="dsh_session_sync_available">Available · all non-archived sessions are cached silently.</string>
+    <string name="dsh_session_sync_missing">Plugin is missing. Normal sessions remain available.</string>
+    <string name="dsh_session_sync_incompatible">Plugin version is incompatible. Normal sessions remain available.</string>
+    <string name="dsh_session_sync_installing">Uploading and installing the pinned package…</string>
+    <string name="dsh_session_sync_restart_required">Installed. Restart DSH explicitly to activate it.</string>
+    <string name="dsh_session_sync_error">Background sync is unavailable. Retry or install the pinned package.</string>
+    <string name="dsh_install_upgrade_plugin">Install / upgrade plugin</string>
+    <string name="dsh_confirm_install">Install</string>
+    <string name="dsh_install_plugin_confirmation">Target Host: %1$s\nDSH profile: %2$s\nPlugin version: %3$s\nSHA-256: %4$s\n\nOnly this checksum-pinned package and the controlled DSH plugin command will be used.</string>
+    <string name="dsh_export_diagnostics">Export diagnostic log</string>
+    <string name="dsh_export_diagnostics_summary">Creates a privacy-safe ZIP without conversation text, commands, addresses, or credentials.</string>
+    <string name="dsh_export_diagnostics_progress">Creating diagnostic ZIP…</string>
+    <string name="dsh_export_diagnostics_failed">Could not create the diagnostic ZIP. Tap to retry.</string>
+    <string name="dsh_export_diagnostics_chooser">Share diagnostic ZIP</string>
+
+    <!-- Native remote file-browser UI. -->
+    <string name="dsh_file_browser_title">File transfer</string>
+    <string name="dsh_file_browser_host_workspace">%1$s · %2$s</string>
+    <string name="dsh_file_browser_back_to_session">Back to conversation</string>
+    <string name="dsh_file_browser_phone_files">Phone files</string>
+    <string name="dsh_file_browser_computer_files">Computer files</string>
+    <string name="dsh_file_browser_expand_section">Expand %1$s</string>
+    <string name="dsh_file_browser_section_expanded">%1$s expanded</string>
+    <string name="dsh_file_browser_no_authorized_directory">No directory authorized</string>
+    <string name="dsh_file_browser_authorized_directory">Authorized directory</string>
+    <string name="dsh_file_browser_authorized_directory_depth">Authorized directory / %1$d levels</string>
+    <string name="dsh_file_browser_choose_phone_directory">Choose phone directory</string>
+    <string name="dsh_file_browser_choose_phone_directory_cd">Choose phone directory</string>
+    <string name="dsh_file_browser_return_authorized_directory">Return to authorized directory</string>
+    <string name="dsh_file_browser_parent_directory">Parent directory</string>
+    <string name="dsh_file_browser_refresh">Refresh</string>
+    <string name="dsh_file_browser_create_directory">Create directory</string>
+    <string name="dsh_file_browser_create_remote_directory">Create remote directory</string>
+    <string name="dsh_file_browser_remote_path">Remote path</string>
+    <string name="dsh_file_browser_go">Go</string>
+    <string name="dsh_file_browser_workspace">Workspace</string>
+    <string name="dsh_file_browser_home">Home</string>
+    <string name="dsh_file_browser_no_selection">Select files or directories</string>
+    <string name="dsh_file_browser_selection_count">%1$d selected</string>
+    <string name="dsh_file_browser_upload_to_remote">Send to computer</string>
+    <string name="dsh_file_browser_download_to_phone">Send to phone</string>
+    <string name="dsh_file_browser_confirm_transfer_title">Confirm transfer</string>
+    <string name="dsh_file_browser_confirm_send_to_computer">Send “%1$s” to the “%2$s” directory on the computer?</string>
+    <string name="dsh_file_browser_confirm_send_to_phone">Send “%1$s” to the “%2$s” directory on the phone?</string>
+    <string name="dsh_file_browser_selected_item_count">%1$d items</string>
+    <string name="dsh_file_browser_send">Send</string>
+    <string name="dsh_file_browser_directory">Directory</string>
+    <string name="dsh_file_browser_symlink_not_transferable">Symlink · not transferable in V1</string>
+    <string name="dsh_file_browser_actions">File actions</string>
+    <string name="dsh_file_browser_rename">Rename</string>
+    <string name="dsh_file_browser_delete">Delete</string>
+    <string name="dsh_file_browser_queue_count">Transfer queue · %1$d</string>
+    <string name="dsh_file_browser_clear_finished">Clear finished</string>
+    <string name="dsh_file_browser_uploading">Upload</string>
+    <string name="dsh_file_browser_downloading">Download</string>
+    <string name="dsh_file_browser_transfer_summary">%1$s · %2$d%% · %3$s</string>
+    <string name="dsh_file_browser_pause">Pause</string>
+    <string name="dsh_file_browser_resume">Resume</string>
+    <string name="dsh_file_browser_retry">Retry</string>
+    <string name="dsh_file_browser_cancel">Cancel</string>
+    <string name="dsh_file_browser_apply_to_batch">Apply to this batch</string>
+    <string name="dsh_file_browser_overwrite">Overwrite</string>
+    <string name="dsh_file_browser_keep_both">Keep both</string>
+    <string name="dsh_file_browser_skip">Skip</string>
+    <string name="dsh_file_browser_state_queued">Queued</string>
+    <string name="dsh_file_browser_state_running">Transferring</string>
+    <string name="dsh_file_browser_state_paused">Paused</string>
+    <string name="dsh_file_browser_state_waiting_conflict">Waiting for conflict resolution</string>
+    <string name="dsh_file_browser_state_completed">Completed</string>
+    <string name="dsh_file_browser_state_skipped">Skipped</string>
+    <string name="dsh_file_browser_state_cancelled">Cancelled</string>
+    <string name="dsh_file_browser_state_failed">Failed</string>
+    <string name="dsh_file_browser_create_phone_directory">Create phone directory</string>
+    <string name="dsh_file_browser_create_remote_directory_title">Create remote directory</string>
+    <string name="dsh_file_browser_rename_title">Rename</string>
+    <string name="dsh_file_browser_delete_selected">Delete selected items?</string>
+    <string name="dsh_file_browser_confirm_permanent_delete">Confirm permanent deletion</string>
+    <string name="dsh_file_browser_delete_first_step">%1$d items will be deleted. Confirm once more to continue.</string>
+    <string name="dsh_file_browser_delete_permanent">This cannot be undone.%1$s</string>
+    <string name="dsh_file_browser_delete_directory_warning"> Directories and their contents will be deleted recursively.</string>
+    <string name="dsh_file_browser_confirm_delete">Delete permanently</string>
+    <string name="dsh_file_browser_continue">Continue</string>
+    <string name="dsh_file_browser_confirm">OK</string>
+    <string name="dsh_file_browser_operation_failed">File operation failed</string>
+    <string name="dsh_file_browser_phone_list_failed">Could not read phone directory</string>
+    <string name="dsh_file_browser_remote_list_failed">Could not read remote directory</string>
+    <string name="dsh_file_browser_phone_permission_failed">Could not persist phone directory permission</string>
+    <string name="dsh_file_browser_protocol_unavailable">File browser protocol is unavailable</string>
+    <string name="dsh_file_browser_transfer_start_failed">Could not start file transfer</string>
+    <string name="dsh_file_browser_phone_create_failed">Could not create phone directory</string>
+    <string name="dsh_file_browser_create_failed">Could not create directory</string>
+    <string name="dsh_file_browser_phone_rename_failed">Could not rename phone file</string>
+    <string name="dsh_file_browser_rename_failed">Could not rename file</string>
+    <string name="dsh_file_browser_phone_delete_failed">Could not delete phone file</string>
+    <string name="dsh_file_browser_delete_failed">Could not delete file</string>
+    <string name="dsh_file_browser_ssh_user">SSH user: %1$s</string>
+    <string name="dsh_file_browser_process_user">DSH process user: %1$s</string>
+    <string name="dsh_file_browser_user_mismatch">File permissions follow DSH process user %1$s, not SSH user %2$s.</string>
+    <string name="dsh_file_browser_bytes">%1$d B</string>
+    <string name="dsh_file_browser_kib">%1$.1f KiB</string>
+    <string name="dsh_file_browser_mib">%1$.1f MiB</string>
+    <string name="dsh_file_browser_gib">%1$.1f GiB</string>
+    <string name="dsh_notification_file_transfer_attention_title">File transfer needs attention</string>
+    <string name="dsh_notification_file_transfer_completed_title">File transfer completed</string>
+    <string name="dsh_notification_file_transfer_failed_title">File transfer failed</string>
+    <string name="dsh_notification_file_transfer_text">Open this DSH session to view the file transfer.</string>
+
+</resources>

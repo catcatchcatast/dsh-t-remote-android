@@ -1,0 +1,15 @@
+DSH T-remote
+Copyright 2026
+
+This product is derived from ConnectBot, Copyright Kenny Root and ConnectBot
+contributors, licensed under the Apache License 2.0. The original license is
+included in LICENSE and upstream source is available at:
+https://github.com/connectbot/connectbot
+
+This product includes Tailscale code licensed under the BSD 3-Clause License.
+Upstream source is available at:
+https://github.com/tailscale/tailscale
+
+This product includes the Go runtime and Go mobile support code licensed under
+the BSD 3-Clause License. Upstream source is available at:
+https://go.googlesource.com/go and https://go.googlesource.com/mobile

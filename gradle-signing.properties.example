@@ -1,0 +1,5 @@
+# Copy these keys to ~/.gradle/gradle.properties or pass them with -P.
+# Never commit the real file, keystore, or passwords.
+keystoreFile=C:\secure\dsh-t-remote-release.jks
+keystoreAlias=release
+keystorePassword=replace-with-secret-store-value
