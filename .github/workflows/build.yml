@@ -38,7 +38,7 @@ jobs:
         with:
           go-version-file: tailscale-bridge/go.mod
           cache-dependency-path: tailscale-bridge/go.sum
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - name: Install Android packages
         shell: pwsh
         run: sdkmanager 'platforms;android-37' 'build-tools;36.0.0' 'ndk;27.3.13750724'
