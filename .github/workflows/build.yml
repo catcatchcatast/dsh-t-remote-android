@@ -34,7 +34,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: tailscale-bridge/go.mod
           cache-dependency-path: tailscale-bridge/go.sum
