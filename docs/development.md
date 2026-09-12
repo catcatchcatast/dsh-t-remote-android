@@ -24,7 +24,7 @@ from the companion Remote Hosts GitHub Release and verify/copy it with:
 ```
 
 The helper requires SHA-256
-`7ec00b3fb4b8127d714c35d6ae9affabff2dd6105a2f0ce70d672efed37dd02b`.
+`ce63c1cce67be22f94e99fe598e79cbae24a28d216242d3002c5d42083950fca`.
 Plugin archives are deliberately excluded from source history.
 This archive is an isolated bootstrap fallback for older hosts. The formal
 DSH `0.1.2-rc.1` deployment uses the rc.1 compatibility packages instead.

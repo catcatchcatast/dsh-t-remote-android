@@ -1,3 +1,23 @@
+# DSH T-remote change log
+
+## 1.10.7-121-publication-oss — DSH 0.1.2 Preview
+
+- Published the Android 8+ multi-host DSH client and SSH terminal source for
+  compatibility with DeepSeek Harness `0.1.2-rc.1`.
+- Added native workspace/session aggregation, encrypted local caches, mobile
+  interactions, model selection, approvals, structured questions, file
+  transfer, and SSH/Tailnet connectivity.
+- Standardized public project governance and release materials under
+  Apache-2.0 while preserving upstream and third-party attribution.
+
+DSH 0.1.5 adaptation is in progress. It is not supported yet and has no
+announced release date.
+
+## ConnectBot upstream history
+
+The entries below are inherited from ConnectBot and are retained for upstream
+attribution and historical context.
+
 # Change Log
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).

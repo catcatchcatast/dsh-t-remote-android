@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ExpectedName = 'dsh-mobile-session-sync-0.3.2.tgz'
-$ExpectedSha256 = '7ec00b3fb4b8127d714c35d6ae9affabff2dd6105a2f0ce70d672efed37dd02b'
+$ExpectedSha256 = 'ce63c1cce67be22f94e99fe598e79cbae24a28d216242d3002c5d42083950fca'
 $Source = (Resolve-Path -LiteralPath $ArchivePath).Path
 
 if ((Split-Path -Leaf $Source) -ne $ExpectedName) {

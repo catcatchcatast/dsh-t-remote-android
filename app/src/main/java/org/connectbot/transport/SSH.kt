@@ -90,6 +90,7 @@ import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.InvalidKeySpecException
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
@@ -112,9 +113,11 @@ internal object SshCommandTimeoutRunner {
         fun closeResources() {
             if (closed.compareAndSet(false, true)) onClose()
         }
+        val timeoutRegistered = CountDownLatch(1)
         lateinit var future: java.util.concurrent.Future<*>
         future = executor.submit {
             try {
+                timeoutRegistered.await()
                 val result = operation()
                 if (completed.compareAndSet(false, true)) {
                     continuation.resume(result)
@@ -128,23 +131,27 @@ internal object SshCommandTimeoutRunner {
                 executor.shutdown()
             }
         }
-        timer.schedule({
-            if (!completed.compareAndSet(false, true)) return@schedule
-            try {
-                closeResources()
-            } finally {
-                future.cancel(true)
-                continuation.resumeWithException(IOException("SSH command timed out after ${timeoutMillis}ms"))
+        try {
+            timer.schedule({
+                if (!completed.compareAndSet(false, true)) return@schedule
+                try {
+                    closeResources()
+                } finally {
+                    future.cancel(true)
+                    continuation.resumeWithException(IOException("SSH command timed out after ${timeoutMillis}ms"))
+                    executor.shutdownNow()
+                }
+            }, timeoutMillis, TimeUnit.MILLISECONDS)
+            continuation.invokeOnCancellation {
+                if (completed.compareAndSet(false, true)) {
+                    closeResources()
+                    future.cancel(true)
+                }
+                timer.shutdownNow()
                 executor.shutdownNow()
             }
-        }, timeoutMillis, TimeUnit.MILLISECONDS)
-        continuation.invokeOnCancellation {
-            if (completed.compareAndSet(false, true)) {
-                closeResources()
-                future.cancel(true)
-            }
-            timer.shutdownNow()
-            executor.shutdownNow()
+        } finally {
+            timeoutRegistered.countDown()
         }
     }
 }

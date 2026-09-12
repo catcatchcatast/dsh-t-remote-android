@@ -381,7 +381,7 @@ object DshSessionSyncInstallSpec {
     const val VERSION = "0.3.2"
     const val PROFILE = "web"
     const val FILE_NAME = "dsh-mobile-session-sync-$VERSION.tgz"
-    const val SHA256 = "7ec00b3fb4b8127d714c35d6ae9affabff2dd6105a2f0ce70d672efed37dd02b"
+    const val SHA256 = "ce63c1cce67be22f94e99fe598e79cbae24a28d216242d3002c5d42083950fca"
 
     fun command(): FixedRemoteCommand = FixedRemoteCommand(
         listOf("node", "-e", encodedBootstrap()),

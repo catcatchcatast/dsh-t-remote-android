@@ -1,5 +1,8 @@
 # DSH T-remote
 
+> **DSH 0.1.2 预览版**：兼容 DeepSeek Harness `0.1.2-rc.1`。
+> DSH 0.1.5 正在适配，目前尚未支持，也没有发布日期承诺。
+
 DSH T-remote 是面向 Android 8 及以上系统的原生多主机 DSH 客户端和 SSH
 终端。项目作为 [ConnectBot](https://github.com/connectbot/connectbot) 的独立
 fork 开发，保留其 Apache-2.0 许可的主机、密钥、PTY（伪终端）和前台服务基础。
@@ -35,7 +38,18 @@ Jetpack Compose -> SSH/Tailnet -> SSH 回环转发
 ```
 
 Android App 位于当前独立仓库；兄弟目录 `dsh-core` 不由本客户端修改。
+发布签名通过仓库外的 Gradle 属性提供。APK 和 AAB 文件放在 GitHub Releases，
+并按 [`RELEASES.md`](RELEASES.md) 记录 SHA-256，不提交到源码历史。
 
-发布签名通过仓库外的 Gradle 属性提供，见
-[`docs/development.md`](docs/development.md)。APK 与 AAB 文件放在 GitHub
-Releases，并按 [`RELEASES.md`](RELEASES.md) 记录 SHA-256，不提交到源码历史。
+## 支持、发布与检索
+
+配套远程插件见 [DSH Remote Hosts](https://github.com/catcatchcatast/dsh-remote-hosts)。
+普通问题请使用 [Issues](https://github.com/catcatchcatast/dsh-t-remote-android/issues)，
+支持与安全报告方式见 [SUPPORT.md](SUPPORT.md) 和 [SECURITY.md](SECURITY.md)。
+下载见 [Releases](https://github.com/catcatchcatast/dsh-t-remote-android/releases)。
+
+检索关键词：DeepSeek Harness、DSH、Android client、mobile client、remote hosts、
+remote plugin、multi-host、SSH、Tailscale、DSH 安卓客户端、DSH 手机端、多主机客户端。
+
+项目采用 Apache-2.0。ConnectBot 和其他第三方版权继续适用原许可证，见
+[LICENSE](LICENSE)、[NOTICE](NOTICE) 与[第三方许可证台账](docs/third-party-licenses.md)。
