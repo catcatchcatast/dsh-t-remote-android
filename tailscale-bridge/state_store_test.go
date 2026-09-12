@@ -99,9 +99,9 @@ func TestStartRejectsAuthKeyWithoutEchoingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer bridge.Close()
-	secret := "tskey-auth-super-secret"
-	got := bridge.Start(`{"authKey":"` + secret + `"}`)
-	if strings.Contains(got, secret) {
+	testAuthKey := "example-auth-key-value"
+	got := bridge.Start(`{"authKey":"` + testAuthKey + `"}`)
+	if strings.Contains(got, testAuthKey) {
 		t.Fatalf("start response echoed auth key: %s", got)
 	}
 	if !strings.Contains(got, `"code":"invalid_config"`) {
