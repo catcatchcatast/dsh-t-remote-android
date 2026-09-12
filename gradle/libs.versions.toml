@@ -55,7 +55,7 @@ navigationTesting = "2.9.8"
 ui = "1.11.1"
 biometric = "1.4.0-alpha02"
 documentFile = "1.1.0"
-core = "1.18.0"
+core = "1.19.0"
 
 [libraries]
 sshlib = { module = "org.connectbot:sshlib", version.ref = "sshlib" }
