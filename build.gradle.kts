@@ -50,7 +50,7 @@ spotless {
     kotlin {
         target("app/src/**/*.kt")
         ktlint("1.8.0")
-            .customRuleSets(listOf("io.nlopez.compose.rules:ktlint:0.5.8"))
+            .customRuleSets(listOf("io.nlopez.compose.rules:ktlint:0.6.6"))
     }
 
     groovyGradle {
