@@ -43,7 +43,7 @@ jobs:
         shell: pwsh
         run: sdkmanager 'platforms;android-37' 'build-tools;36.0.0' 'ndk;27.3.13750724'
       - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v4
+        uses: gradle/actions/wrapper-validation@v6
       - name: Fetch pinned mobile sync plugin
         shell: pwsh
         env:
