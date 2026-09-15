@@ -1,8 +1,8 @@
 # Release artifacts
 
-The current public release is `v0.1.2-preview`, compatible with DSH
+The older public release is `v0.1.2-preview`, compatible with DSH
 `0.1.2-rc.1`. It must be marked as a GitHub prerelease and must not be marked
-Latest. The current source targets DSH `0.1.5-rc.2`; new public binaries are pending. Existing `v0.1.2-preview` assets retain their original compatibility and hashes.
+Latest. The current preview release is `v0.1.5-rc.2-preview`, targeting DSH `0.1.5-rc.2`; it is a prerelease, not Latest. Final DSH 0.1.5 compatibility is not claimed. Existing `v0.1.2-preview` assets retain their original compatibility and hashes.
 
 APK and AAB files are published through GitHub Releases, not committed to the
 source repository. Release notes must record the version, variant, source
@@ -25,7 +25,7 @@ the standard Android debug signer and must be marked as a prerelease. Release
 notes provide the exact source commit, variant, version, and SHA-256; older APKs
 and their previous checksums are not approved upload candidates.
 
-The preview APK version is `1.10.7-121-publication-oss`, uses the standard
+The current preview APK version is `1.10.7-135-publication-oss`, uses the standard
 Android debug signer, and is intended only for preview and testing. Each
 release also includes `NOTICE` and an archive containing the project and
 third-party license materials. Questions use GitHub Issues; private logs and

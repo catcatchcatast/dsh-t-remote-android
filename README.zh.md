@@ -12,14 +12,14 @@
 
 | 对象 | 版本／目标 | 状态 |
 | --- | --- | --- |
-| 当前源码 | DSH `0.1.5-rc.2` | 已适配的预览源码；新版公开 APK 待发布 |
-| 发布构建默认值 | `1.10.7-135-publication`，版本码 `11007135` | 源码元数据，不是已经发布的 APK |
+| 当前源码 | DSH `0.1.5-rc.2` | 预览源码；APK 见 `v0.1.5-rc.2-preview` |
+| `v0.1.5-rc.2-preview` APK | `1.10.7-135-publication-oss`，版本码 `11007135` | OSS 调试签名包，仅供预览和测试 |
 | 已有 `v0.1.2-preview` APK | `1.10.7-121-publication-oss`，DSH `0.1.2-rc.1` | 旧版 OSS 调试签名预发布包 |
 | Android 基线 | Android 8／API 26 及以上 | 各设备实际行为仍需验证 |
 | 保留的运行时兼容路径 | `0.1.2-rc.1` | 需搭配对应适配包验证 |
 | 其他 DSH 版本 | 包括正式版 0.1.5 | 未声明兼容 |
 
-**旧 Release（发布下载区）APK 不是当前 rc.2 源码的构建包。** 使用 rc.2 请构建当前源码，或等待匹配的新预览下载。公开调试包名为 `com.dsh.t.remote.debug`，用于测试；正式签名材料由外部配置提供。
+**旧 Release（发布下载区）APK 不是当前 rc.2 源码的构建包。** 使用 rc.2 请下载匹配的 [v0.1.5-rc.2-preview](https://github.com/catcatchcatast/dsh-t-remote-android/releases/tag/v0.1.5-rc.2-preview)，或自行构建当前源码。公开调试包名为 `com.dsh.t.remote.debug`，用于测试；正式签名材料由外部配置提供。
 
 ## 任务留在主机，手机负责交互
 
@@ -117,7 +117,7 @@ Gradle 的 `preBuild` 也会调用桥接构建。上述分层命令便于区分 
 
 ## 下一次发布与当前限制
 
-- 从最终脱敏源码构建新版 OSS 调试预览 APK，并配套远程包。
+- rc.2 OSS 调试预览 APK 与匹配远程包见 `v0.1.5-rc.2-preview`。
 - 核对 APK、全部原生 ABI（处理器架构）、内嵌归档、签名、隐私、NOTICE 和第三方许可。
 - 组合兼容检查完成后发布 SHA-256 与来源清单。
 

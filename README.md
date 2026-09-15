@@ -12,14 +12,14 @@ This is a community client, not an official DeepSeek product. Models and tasks r
 
 | Component | Version / target | Status |
 | --- | --- | --- |
-| Current source | DSH `0.1.5-rc.2` | Adapted preview source; new public APK pending |
-| Publication build defaults | `1.10.7-135-publication`, code `11007135` | Source metadata, not an already published APK |
+| Current source | DSH `0.1.5-rc.2` | Adapted preview source; APK in `v0.1.5-rc.2-preview` |
+| `v0.1.5-rc.2-preview` APK | `1.10.7-135-publication-oss`, code `11007135` | OSS Debug, debug signed, preview/testing |
 | Existing `v0.1.2-preview` APK | `1.10.7-121-publication-oss`, DSH `0.1.2-rc.1` | Older OSS debug-signed prerelease |
 | Android baseline | Android 8 / API 26 or later | Device behavior still requires validation |
 | Retained runtime compatibility | `0.1.2-rc.1` | Source paths retained; validate the matching adapter set |
 | Other DSH versions | Including stable 0.1.5 | Compatibility not claimed |
 
-**The old Release APK is not the current rc.2 source build.** Build the current source for rc.2, or wait for matching preview downloads. Published debug builds use `com.dsh.t.remote.debug` and are intended for testing; production signing material is external.
+**The old Release APK is not the current rc.2 source build.** For rc.2, use the matching [v0.1.5-rc.2-preview downloads](https://github.com/catcatchcatast/dsh-t-remote-android/releases/tag/v0.1.5-rc.2-preview), or build the current source. Published debug builds use `com.dsh.t.remote.debug` and are intended for testing; production signing material is external.
 
 ## A phone client for work that stays on the host
 
@@ -117,9 +117,9 @@ Gradle `preBuild` also invokes the bridge build. The explicit sequence above sep
 
 ## Next publication work and current limits
 
-- Build a new OSS debug preview APK from the final sanitized source, with matching remote packages.
-- Verify the APK, all native ABIs, embedded archives, signature, privacy, NOTICE, and third-party licenses.
-- Publish SHA-256 checksums and source provenance after coordinated compatibility checks.
+- The rc.2 OSS Debug APK and matching remote packages are available in `v0.1.5-rc.2-preview`.
+- APK build, all native ABI/nested-archive privacy scans, v2 signature, NOTICE and license checks passed for this publication.
+- SHA-256 and source provenance accompany the downloads; coordinated device/endurance acceptance remains separate.
 
 Complete old-cache gap recovery, consistently low first-screen latency, and all network/background/endurance scenarios are not claimed accepted. A cached preview is not the complete history or a synchronization cursor. No new product feature or release date is promised.
 
