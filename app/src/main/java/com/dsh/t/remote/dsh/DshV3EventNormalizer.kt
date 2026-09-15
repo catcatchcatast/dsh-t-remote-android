@@ -35,6 +35,9 @@ class DshV3EventNormalizer(
         val body = event.bodyJson?.let { raw ->
             runCatching { JSONObject(raw) }.getOrElse { throw DshV3ConversionException("invalid event body") }
         }
+        if (body != null && event.historyEpoch != null) {
+            bindDetailRefsToHistoryEpoch(body, event.historyEpoch)
+        }
         val nativeBody = if (body == null || isLazyToolEventType(event.type)) {
             body
         } else {
@@ -46,6 +49,7 @@ class DshV3EventNormalizer(
                 skipToolContent = false,
                 bodyStore = bodyStore,
                 allowCachedBody = allowCachedBody,
+                historyEpoch = event.historyEpoch,
             )
         }
         DshSessionSyncV3Event(
@@ -54,6 +58,8 @@ class DshV3EventNormalizer(
             time = event.time,
             type = event.type,
             bodyJson = nativeBody?.toString(),
+            historyEpoch = event.historyEpoch,
+            historyEpochMode = event.historyEpochMode,
         ).toHistoryEntry()
     } catch (error: DshV3ConversionException) {
         throw error
@@ -73,10 +79,11 @@ private suspend fun hydrateTextDetails(
     skipToolContent: Boolean,
     bodyStore: DshTextBodyStore?,
     allowCachedBody: Boolean,
+    historyEpoch: String?,
 ): JSONObject {
     val result = JSONObject(source.toString())
     val objectType = result.optString("type").lowercase()
-    val detailRef = parseDetailsRef(result)
+    val detailRef = parseDetailsRef(result, historyEpoch)
     val insideTool = skipToolContent || isToolContentNode(result, objectType, detailRef)
     // `safeDetailText` is also used for approval reasons, todo content, and command text. Those
     // objects intentionally have no `type`; a detailRef is the authoritative marker that the
@@ -137,8 +144,8 @@ private suspend fun hydrateTextDetails(
     val keys = result.keys().asSequence().toList()
     keys.forEach { key ->
         when (val value = result.opt(key)) {
-            is JSONObject -> result.put(key, hydrateTextDetails(value, api, session, insideTool, bodyStore, allowCachedBody))
-            is JSONArray -> result.put(key, hydrateTextArray(value, api, session, insideTool, bodyStore, allowCachedBody))
+            is JSONObject -> result.put(key, hydrateTextDetails(value, api, session, insideTool, bodyStore, allowCachedBody, historyEpoch))
+            is JSONArray -> result.put(key, hydrateTextArray(value, api, session, insideTool, bodyStore, allowCachedBody, historyEpoch))
         }
     }
     return result
@@ -151,11 +158,12 @@ private suspend fun hydrateTextArray(
     skipToolContent: Boolean,
     bodyStore: DshTextBodyStore?,
     allowCachedBody: Boolean,
+    historyEpoch: String?,
 ): JSONArray = JSONArray().apply {
     for (index in 0 until source.length()) {
         when (val value = source.opt(index)) {
-            is JSONObject -> put(hydrateTextDetails(value, api, session, skipToolContent, bodyStore, allowCachedBody))
-            is JSONArray -> put(hydrateTextArray(value, api, session, skipToolContent, bodyStore, allowCachedBody))
+            is JSONObject -> put(hydrateTextDetails(value, api, session, skipToolContent, bodyStore, allowCachedBody, historyEpoch))
+            is JSONArray -> put(hydrateTextArray(value, api, session, skipToolContent, bodyStore, allowCachedBody, historyEpoch))
             else -> put(value)
         }
     }
@@ -228,12 +236,40 @@ private fun isCompactionCheckpoint(value: JSONObject): Boolean {
     return source?.let { it.optString("kind") == "plugin" && it.optString("plugin") == "compact" } == true
 }
 
-private fun parseDetailsRef(value: JSONObject): DshDetailsRef? {
+private fun parseDetailsRef(value: JSONObject, inheritedHistoryEpoch: String?): DshDetailsRef? {
     val ref = value.optJSONObject("detailRef") ?: value.optJSONObject("detailsRef") ?: return null
     val seq = ref.optLong("seq", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
     val version = ref.optInt("version", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
     val field = ref.optString("field").takeIf { it.isNotBlank() }
-    return if (seq == null || version == null) null else runCatching { DshDetailsRef(seq, version, field) }.getOrNull()
+    val declaredHistoryEpoch = ref.opt("historyEpoch")?.takeUnless { it == JSONObject.NULL } as? String
+    if (ref.has("historyEpoch") && declaredHistoryEpoch.isNullOrBlank()) return null
+    if (declaredHistoryEpoch != null && inheritedHistoryEpoch != null && declaredHistoryEpoch != inheritedHistoryEpoch) return null
+    val historyEpoch = declaredHistoryEpoch ?: inheritedHistoryEpoch
+    return if (seq == null || version == null) {
+        null
+    } else {
+        runCatching {
+            DshDetailsRef(seq, version, field, historyEpoch)
+        }.getOrNull()
+    }
+}
+
+private fun bindDetailRefsToHistoryEpoch(value: Any?, historyEpoch: String) {
+    when (value) {
+        is JSONObject -> {
+            sequenceOf("detailRef", "detailsRef").forEach { key ->
+                val ref = value.optJSONObject(key) ?: return@forEach
+                val declared = ref.opt("historyEpoch")?.takeUnless { it == JSONObject.NULL }
+                if (declared != null && (declared !is String || declared.isBlank() || declared != historyEpoch)) {
+                    throw DshV3ConversionException("detail history epoch mismatch")
+                }
+                ref.put("historyEpoch", historyEpoch)
+            }
+            value.keys().asSequence().toList().forEach { key -> bindDetailRefsToHistoryEpoch(value.opt(key), historyEpoch) }
+        }
+
+        is JSONArray -> (0 until value.length()).forEach { index -> bindDetailRefsToHistoryEpoch(value.opt(index), historyEpoch) }
+    }
 }
 
 private fun isToolContentNode(value: JSONObject, type: String, ref: DshDetailsRef?): Boolean = type in TOOL_CONTENT_TYPES || type.startsWith("tool-call-") || type.startsWith("tool_call_") ||

@@ -7,9 +7,18 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.dsh.t.remote.filetransfer.AttachmentHandling
 import com.dsh.t.remote.model.DshHistoryEntry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.assertj.core.api.Assertions.assertThat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +28,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.spec.SecretKeySpec
 
 @RunWith(AndroidJUnit4::class)
@@ -28,6 +45,69 @@ class DshSessionCacheRepositoryTest {
     private lateinit var database: org.connectbot.data.ConnectBotDatabase
     private lateinit var blobRoot: File
     private lateinit var repository: DshSessionCacheRepository
+
+    @Test
+    fun previewWaitAttributesOnlyOverlappingOwnerWorkWithoutPublishingIdentity() {
+        var now = 0L
+        val observer = HistoryPageLockDiagnostics(2, nowNanos = { now })
+        val other = observer.acquired(0, "private-host", "other-secret", HistoryPageLockOperation.LOCAL_PREPARATION)
+        now = 100_000_000L
+        val waiter = requireNotNull(observer.beginPreviewWait(0, "private-host", "selected-secret"))
+        now = 400_000_000L
+        observer.released(other)
+        val same = observer.acquired(0, "private-host", "selected-secret", HistoryPageLockOperation.REMOTE_WRITE)
+        now = 500_000_000L
+        observer.released(same)
+        val metrics = observer.finishPreviewWait(waiter)
+        assertThat(metrics.map { it.durationMs }).containsExactly(300L, 100L)
+        assertThat(metrics.map { it.reasonCode }).containsExactly(
+            "holder_local_prepare_other_owner",
+            "holder_remote_write_same_owner",
+        )
+        assertThat(metrics.toString()).doesNotContain("private-host", "other-secret", "selected-secret")
+    }
+
+    @Test
+    fun previewWaitIgnoresOtherStripesAndCancellationReleasesBoundedSlots() {
+        var now = 0L
+        val observer = HistoryPageLockDiagnostics(2, nowNanos = { now })
+        val waiter = requireNotNull(observer.beginPreviewWait(0, "host", "session"))
+        val second = requireNotNull(observer.beginPreviewWait(0, "host", "session"))
+        assertThat(observer.beginPreviewWait(0, "host", "session")).isNull()
+        observer.cancelPreviewWait(second)
+        val replacement = requireNotNull(observer.beginPreviewWait(0, "host", "session"))
+        observer.cancelPreviewWait(replacement)
+        val unrelated = observer.acquired(1, "host", "session", HistoryPageLockOperation.LOCAL_PREPARATION)
+        now = 200_000_000L
+        observer.released(unrelated)
+        assertThat(observer.finishPreviewWait(waiter).map { it.reasonCode }).containsExactly("holder_unattributed")
+        assertThat(observer.beginPreviewWait(0, "host", "session")).isNotNull()
+    }
+
+    @Test
+    fun shortPreviewWaitDoesNotProduceHolderLogs() {
+        var now = 0L
+        val observer = HistoryPageLockDiagnostics(1, nowNanos = { now })
+        val holder = observer.acquired(0, "host", "session", HistoryPageLockOperation.HISTORY_READ)
+        val waiter = requireNotNull(observer.beginPreviewWait(0, "host", "session"))
+        now = 99_000_000L
+        observer.released(holder)
+        assertThat(observer.finishPreviewWait(waiter)).isEmpty()
+    }
+
+    @Test
+    fun toolReferenceProbeCountsTopLevelAndEmbeddedToolsWithoutChangingEvents() {
+        val events = listOf(
+            DshHistoryEntry("""{"type":"tool/result","data":{"detailRef":{"seq":4,"historyEpoch":"secret-epoch"}}}""", null),
+            DshHistoryEntry("""{"type":"assistant/message","data":{"content":[{"type":"tool-call","arguments":{"detailRef":{"seq":3}}},{"type":"text","text":"secret-content"}]}}""", null),
+        )
+        val before = events.map { it.eventJson }
+        val counts = historyToolReferenceCounts(events)
+        assertThat(counts).isEqualTo(HistoryToolReferenceCounts(2, 2, false))
+        assertThat(events.map { it.eventJson }).containsExactlyElementsOf(before)
+        assertThat(counts.toString()).doesNotContain("secret-epoch", "secret-content")
+        assertThat(historyToolReferenceCounts(listOf(DshHistoryEntry("invalid", null))).incomplete).isTrue()
+    }
 
     @Before
     fun setUp() {
@@ -126,6 +206,55 @@ class DshSessionCacheRepositoryTest {
         assertThat(repository.getSessionSummary("host-b", "same-session")?.title).isEqualTo("B session")
         assertThat(repository.getHistoryPage("host-a", "same-session", "before:100")).isEqualTo(page)
         assertThat(repository.getDraft("host-a", "same-session")).isEqualTo(draft.copy(updatedAt = repository.getDraft("host-a", "same-session")!!.updatedAt))
+    }
+
+    @Test
+    fun saveDraftFromMainDispatcherDoesNotWaitForBlockingEncryptedWrite() = runBlocking {
+        val writeStarted = CompletableDeferred<Unit>()
+        val releaseWrite = CountDownLatch(1)
+        val key = SecretKeySpec(ByteArray(32) { index -> (index + 1).toByte() }, "AES")
+        val delegate = AesGcmSensitiveBlobCodec(key)
+        val blockingCodec = object : DshSensitiveBlobCodec {
+            override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
+                writeStarted.complete(Unit)
+                check(releaseWrite.await(5, TimeUnit.SECONDS)) { "blocking draft write was not released" }
+                return delegate.encrypt(plaintext, associatedData)
+            }
+
+            override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray = delegate.decrypt(ciphertext, associatedData)
+        }
+        val ioDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val mainDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val mainScope = CoroutineScope(mainDispatcher + Job())
+        var saveJob: Job? = null
+        try {
+            database.dshSessionDraftDao().get("warmup", "warmup")
+            repository = DshSessionCacheRepository(
+                database = database,
+                blobStore = DshEncryptedBlobStore(blobRoot, blockingCodec),
+                ioDispatcher = ioDispatcher,
+            )
+            saveJob = mainScope.launch {
+                repository.saveDraft(DshSessionDraft("host-main", "session-main", " ", emptyList()))
+            }
+            withTimeout(2_000L) { writeStarted.await() }
+
+            val mainProbe = CompletableDeferred<Unit>()
+            mainScope.launch { mainProbe.complete(Unit) }
+            withTimeout(2_000L) { mainProbe.await() }
+            assertThat(saveJob.isCompleted).isFalse()
+
+            releaseWrite.countDown()
+            withTimeout(2_000L) { saveJob.join() }
+            assertThat(repository.getDraft("host-main", "session-main")?.text).isEqualTo(" ")
+            Unit
+        } finally {
+            releaseWrite.countDown()
+            saveJob?.join()
+            mainScope.cancel()
+            mainDispatcher.close()
+            ioDispatcher.close()
+        }
     }
 
     @Test
@@ -518,6 +647,385 @@ class DshSessionCacheRepositoryTest {
         assertThat(headers.map { it.pageKey }).containsExactlyInAnyOrder("segment:0:127", "latest")
         assertThat(requireNotNull(repository.readHistoryPreview("host-a", "session-a")).layoutVersion)
             .isEqualTo(HISTORY_CACHE_LAYOUT_VERSION)
+    }
+
+    @Test
+    fun cachedPreviewRetainsCompleteToolDetailAddressForOfflineExpansion() = runTest {
+        val detail = JSONObject().put("seq", 2).put("version", 7)
+            .put("field", "tool.result").put("historyEpoch", "epoch-" + "x".repeat(90))
+        val event = JSONObject().put("seq", 2).put("type", "tool/call").put(
+            "data",
+            JSONObject().put("callId", "call-one").put("name", "luna_quick")
+                .put("status", "completed").put("detailRef", detail),
+        )
+        repository.saveCanonicalHistoryPage(
+            DshHistoryPage(
+                "host-a",
+                "session-a",
+                "latest",
+                null,
+                false,
+                entriesJson(listOf(DshHistoryEntry(event.toString(), null))),
+            ),
+        )
+        val preview = requireNotNull(repository.readHistoryPreview("host-a", "session-a"))
+        val items = com.dsh.t.remote.ui.conversation.ConversationHistoryParser.parse(
+            decodeHistoryEntriesJson(preview.entriesJson),
+        )
+        val tool = items.filterIsInstance<com.dsh.t.remote.ui.conversation.ConversationItem.ToolCall>().single()
+        assertThat(tool.detailRef).isEqualTo(
+            com.dsh.t.remote.model.DshDetailsRef(2, 7, "tool.result", "epoch-" + "x".repeat(90)),
+        )
+    }
+
+    @Test
+    fun historyPreviewReadReportsOnlySafeGateOwnerAndAuthorityStages() = runTest {
+        assertThat(
+            repository.saveCanonicalHistoryPage(
+                DshHistoryPage(
+                    hostId = "host-a",
+                    sessionId = "session-a",
+                    pageKey = "latest",
+                    beforeSeq = null,
+                    hasMore = false,
+                    entriesJson = entriesJson(historyEntries(1L..1L)),
+                ),
+            ),
+        ).isTrue()
+        val stages = mutableListOf<HistoryPreviewReadMetric>()
+
+        assertThat(repository.readHistoryPreview("host-a", "session-a") { stage -> stages += stage }).isNotNull()
+
+        assertThat(stages.map { it.phase }).containsExactly(
+            HistoryPreviewReadPhase.EPOCH_GATE,
+            HistoryPreviewReadPhase.OWNER_LOCK,
+            HistoryPreviewReadPhase.AUTHORITY,
+        )
+        assertThat(stages.map { it.durationMs }).allMatch { it >= 0L }
+        assertThat(stages.first().reasonCode).isIn(
+            "cached_verified",
+            "fresh_verified",
+            "recovered",
+            "recovery_unverified",
+        )
+        assertThat(stages.drop(1).map { it.reasonCode }).containsOnly(null)
+    }
+
+    @Test
+    fun verifiedHostBypassesAnotherHostsRecoveryGate() = runTest {
+        val gate = HistoryEpochRecoveryGate()
+        gate.ensure("healthy") { true }
+
+        val slowRecoveryEntered = CompletableDeferred<Unit>()
+        val allowSlowRecovery = CompletableDeferred<Unit>()
+        val slowRecovery = async(Dispatchers.Default) {
+            gate.ensure("slow") {
+                slowRecoveryEntered.complete(Unit)
+                allowSlowRecovery.await()
+                true
+            }
+        }
+        slowRecoveryEntered.await()
+        try {
+            withTimeout(1_000L) {
+                gate.ensure("healthy") {
+                    throw AssertionError("verified host must bypass another host's recovery mutex")
+                }
+            }
+        } finally {
+            allowSlowRecovery.complete(Unit)
+            slowRecovery.await()
+        }
+    }
+
+    @Test
+    fun freshVerifiedHostBypassesAnotherHostsRecoveryGate() = runTest {
+        val gate = HistoryEpochRecoveryGate()
+        val slowRecoveryEntered = CompletableDeferred<Unit>()
+        val allowSlowRecovery = CompletableDeferred<Unit>()
+        val slowRecovery = async(Dispatchers.Default) {
+            gate.ensure("slow") {
+                slowRecoveryEntered.complete(Unit)
+                allowSlowRecovery.await()
+                true
+            }
+        }
+        slowRecoveryEntered.await()
+        try {
+            withTimeout(1_000L) {
+                gate.ensure(
+                    hostId = "healthy",
+                    isStillRecovered = { true },
+                    recover = { throw AssertionError("fresh healthy host must not wait for another host's recovery") },
+                )
+            }
+        } finally {
+            allowSlowRecovery.complete(Unit)
+            slowRecovery.await()
+        }
+    }
+
+    @Test
+    fun freshPendingOrInvalidHostWaitsForRecoveryGate() = runTest {
+        val gate = HistoryEpochRecoveryGate()
+        val slowRecoveryEntered = CompletableDeferred<Unit>()
+        val allowSlowRecovery = CompletableDeferred<Unit>()
+        val slowRecovery = async {
+            gate.ensure("slow") {
+                slowRecoveryEntered.complete(Unit)
+                allowSlowRecovery.await()
+                true
+            }
+        }
+        slowRecoveryEntered.await()
+        val unverifiedProbeStarted = CompletableDeferred<Unit>()
+        val unverifiedRecoveryEntered = CompletableDeferred<Unit>()
+        val unverified = async {
+            gate.ensure(
+                hostId = "pending-or-invalid",
+                isStillRecovered = {
+                    unverifiedProbeStarted.complete(Unit)
+                    false
+                },
+                recover = {
+                    unverifiedRecoveryEntered.complete(Unit)
+                    true
+                },
+            )
+        }
+        unverifiedProbeStarted.await()
+        try {
+            assertThat(unverifiedRecoveryEntered.isCompleted).isFalse()
+        } finally {
+            allowSlowRecovery.complete(Unit)
+        }
+        slowRecovery.await()
+        withTimeout(1_000L) { unverifiedRecoveryEntered.await() }
+        unverified.await()
+    }
+
+    @Test
+    fun failedHistoryEpochMetadataWriteInvalidatesHotDecodedCache() = runTest {
+        val hostId = "host-write-failure"
+        val alias = "write-failure-key-${UUID.randomUUID()}"
+        val key = SecretKeySpec(ByteArray(32) { index -> (index + 1).toByte() }, "AES")
+        val delegate = AesGcmSensitiveBlobCodec(key)
+        val resolver = DshSensitiveKeyResolver({ key }, { error("metadata reads must not create a key") })
+        var decryptForReuseCount = 0
+        var failWrites = false
+        val codec = object : DshSensitiveBlobCodec {
+            override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
+                check(!failWrites) { "fixture metadata write failure" }
+                return delegate.encrypt(plaintext, associatedData)
+            }
+
+            override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray = delegate.decrypt(ciphertext, associatedData)
+
+            override fun decryptForReuse(ciphertext: ByteArray, associatedData: ByteArray): DshAuthenticatedBlobRead {
+                decryptForReuseCount++
+                return resolver.decryptForReuse(alias, ciphertext, associatedData)
+            }
+        }
+        val externalStore = DshEncryptedBlobStore(blobRoot, delegate)
+        externalStore.writeNamed(hostId, "history-epoch-state", "active", """{"version":3,"activeEpoch":"legacy"}""".toByteArray())
+        repository = DshSessionCacheRepository(database, DshEncryptedBlobStore(blobRoot, codec))
+
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("legacy")
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("legacy")
+        assertThat(decryptForReuseCount).isEqualTo(1)
+        failWrites = true
+        assertThat(runCatching { repository.beginHistoryEpochReplacement(hostId, "epoch-b") }.exceptionOrNull())
+            .isInstanceOf(IllegalStateException::class.java)
+
+        // The failed write leaves the same ciphertext on disk. A subsequent read must still
+        // reauthenticate it, proving the failed mutation evicted the decoded entry.
+        failWrites = false
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("legacy")
+        assertThat(decryptForReuseCount).isEqualTo(2)
+    }
+
+    @Test
+    fun hotLegacyMetadataWithoutRoomMarkerFailsClosedWhenAliasDisappears() = runTest {
+        val hostId = "host-legacy-key-loss"
+        val alias = "legacy-key-${UUID.randomUUID()}"
+        val oldKey = SecretKeySpec(ByteArray(32) { index -> (index + 11).toByte() }, "AES")
+        val keys = mutableMapOf(alias to oldKey)
+        val createCount = AtomicInteger()
+        val encryptCount = AtomicInteger()
+        val resolver = DshSensitiveKeyResolver(
+            existingKey = { keyAlias -> keys[keyAlias] },
+            createKey = {
+                createCount.incrementAndGet()
+                error("legacy metadata recovery must not create a replacement key")
+            },
+        )
+        val delegate = AesGcmSensitiveBlobCodec(oldKey)
+        val codec = object : DshSensitiveBlobCodec {
+            override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
+                encryptCount.incrementAndGet()
+                return AesGcmSensitiveBlobCodec(resolver.resolveForEncryption(alias)).encrypt(plaintext, associatedData)
+            }
+
+            override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray = AesGcmSensitiveBlobCodec(resolver.resolveForDecryption(alias)).decrypt(ciphertext, associatedData)
+
+            override fun decryptForReuse(ciphertext: ByteArray, associatedData: ByteArray): DshAuthenticatedBlobRead = resolver.decryptForReuse(alias, ciphertext, associatedData)
+        }
+        val externalStore = DshEncryptedBlobStore(blobRoot, delegate)
+        val metadata = """{"version":3,"activeEpoch":"legacy"}""".toByteArray()
+        externalStore.writeNamed(hostId, "history-epoch-state", "active", metadata)
+        metadata.fill(0)
+        repository = DshSessionCacheRepository(database, DshEncryptedBlobStore(blobRoot, codec))
+
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("legacy")
+        keys.remove(alias)
+        assertThat(runCatching { repository.activeHistoryEpoch(hostId) }.exceptionOrNull())
+            .isInstanceOf(IllegalStateException::class.java)
+        assertThat(runCatching { repository.beginHistoryEpochReplacement(hostId, "epoch-b") }.exceptionOrNull())
+            .isInstanceOf(IllegalStateException::class.java)
+        assertThat(createCount.get()).isZero()
+        assertThat(encryptCount.get()).isZero()
+
+        keys[alias] = oldKey
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("legacy")
+    }
+
+    @Test
+    fun hotDecodedMetadataCannotOverrideAConflictingRoomMarker() = runTest {
+        val hostId = "host-marker-conflict"
+        val key = SecretKeySpec(ByteArray(32) { index -> (index + 21).toByte() }, "AES")
+        val delegate = AesGcmSensitiveBlobCodec(key)
+        val resolver = DshSensitiveKeyResolver({ key }, { error("marker reads must not create a key") })
+        val codec = object : DshSensitiveBlobCodec {
+            override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray = delegate.encrypt(plaintext, associatedData)
+
+            override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray = delegate.decrypt(ciphertext, associatedData)
+
+            override fun decryptForReuse(ciphertext: ByteArray, associatedData: ByteArray): DshAuthenticatedBlobRead = resolver.decryptForReuse("marker-key", ciphertext, associatedData)
+        }
+        val externalStore = DshEncryptedBlobStore(blobRoot, delegate)
+        externalStore.writeNamed(hostId, "history-epoch-state", "active", """{"version":3,"activeEpoch":"epoch-b"}""".toByteArray())
+        database.dshSessionSyncStateDao().upsert(
+            DshSessionSyncStateEntity(
+                hostId = hostId,
+                sessionId = "",
+                snapshotId = "epoch-b",
+                baselineSeq = Long.MIN_VALUE + 17L,
+                baselineEstablished = true,
+            ),
+        )
+        repository = DshSessionCacheRepository(database, DshEncryptedBlobStore(blobRoot, codec))
+
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-b")
+        database.dshSessionSyncStateDao().upsert(
+            DshSessionSyncStateEntity(
+                hostId = hostId,
+                sessionId = "",
+                snapshotId = "epoch-c",
+                baselineSeq = Long.MIN_VALUE + 17L,
+                baselineEstablished = true,
+            ),
+        )
+
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-c")
+        assertThat(
+            repository.saveSyncState(
+                epochSyncState(hostId, "session-a", 1L, 1L, "snapshot-c"),
+                expectedHistoryEpoch = "epoch-c",
+            ),
+        ).isFalse()
+        assertThat(repository.getSyncState(hostId, "session-a")).isNull()
+        assertThat(repository.readHistoryPreview(hostId, "session-a")).isNull()
+    }
+
+    @Test
+    fun freshVerifierInvalidationFallsBackToRecovery() = runTest {
+        val gate = HistoryEpochRecoveryGate()
+        var recoveries = 0
+
+        gate.ensure(
+            hostId = "host-a",
+            isStillRecovered = {
+                gate.invalidate("host-a")
+                true
+            },
+            recover = {
+                recoveries++
+                true
+            },
+        )
+
+        gate.ensure(
+            hostId = "host-a",
+            isStillRecovered = { true },
+            recover = { throw AssertionError("recovery result must be cached after invalidation-safe recovery") },
+        )
+        assertThat(recoveries).isEqualTo(1)
+    }
+
+    @Test
+    fun historyEpochRecoveryGateRetriesPendingAndMetadataMutation() = runTest {
+        val gate = HistoryEpochRecoveryGate()
+        var recoveries = 0
+
+        gate.ensure("host-a") {
+            recoveries++
+            false
+        }
+        gate.ensure("host-a") {
+            recoveries++
+            false
+        }
+        assertThat(recoveries).isEqualTo(2)
+
+        // A recovery that writes the journal invalidates its own observed generation. It cannot
+        // cache the pre-write authority as recovered.
+        gate.ensure("host-a") {
+            recoveries++
+            gate.invalidate("host-a")
+            true
+        }
+        gate.ensure("host-a") {
+            recoveries++
+            true
+        }
+        assertThat(recoveries).isEqualTo(4)
+
+        gate.ensure("host-a") {
+            throw AssertionError("stable recovery must be cached until its epoch changes")
+        }
+        gate.invalidate("host-a")
+        gate.ensure("host-a") {
+            recoveries++
+            true
+        }
+        assertThat(recoveries).isEqualTo(5)
+    }
+
+    @Test
+    fun historyEpochRecoveryGateDropsCachedGenerationWhenVerifierThrows() = runTest {
+        val gate = HistoryEpochRecoveryGate()
+        gate.ensure("host-a") { true }
+
+        assertThat(
+            runCatching {
+                gate.ensure(
+                    hostId = "host-a",
+                    isStillRecovered = { throw IOException("fixture metadata read failure") },
+                    recover = { true },
+                )
+            }.exceptionOrNull(),
+        ).isInstanceOf(IOException::class.java)
+
+        var recoveries = 0
+        gate.ensure(
+            hostId = "host-a",
+            isStillRecovered = { false },
+            recover = {
+                recoveries++
+                true
+            },
+        )
+        assertThat(recoveries).isEqualTo(1)
     }
 
     @Test
@@ -1273,6 +1781,421 @@ class DshSessionCacheRepositoryTest {
         assertThat(repository.beginHistoryRepair(owner, revision)).isEqualTo(staging)
     }
 
+    @Test
+    fun historyEpochPointerFailureAfterMirrorCommitReopensTheOldBodyAndCursor() = runTest {
+        val hostId = "host-a"
+        val sessionId = "session-a"
+        val targetMirrorWasVisible = AtomicBoolean(false)
+        val key = SecretKeySpec(ByteArray(32) { index -> (index + 1).toByte() }, "AES")
+        val codec = object : DshSensitiveBlobCodec {
+            private val delegate = AesGcmSensitiveBlobCodec(key)
+            var failTargetPointer = false
+
+            override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
+                val isTargetPointer = plaintext.toString(Charsets.UTF_8).contains("\"activeEpoch\":\"epoch-b\"")
+                if (failTargetPointer && isTargetPointer) {
+                    failTargetPointer = false
+                    targetMirrorWasVisible.set(
+                        runBlocking {
+                            database.dshSessionSyncStateDao().get(hostId, sessionId)?.snapshotId == "snapshot-b"
+                        },
+                    )
+                    throw IOException("injected history epoch pointer failure")
+                }
+                return delegate.encrypt(plaintext, associatedData)
+            }
+
+            override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray = delegate.decrypt(ciphertext, associatedData)
+        }
+        repository = DshSessionCacheRepository(database, DshEncryptedBlobStore(blobRoot, codec))
+
+        val oldEntries = historyEntries(1L..2L)
+        repository.saveHistoryPage(
+            DshHistoryPage(hostId, sessionId, "latest", null, false, entriesJson(oldEntries), fetchedAt = 10L),
+        )
+        val oldState = epochSyncState(hostId, sessionId, lastSeq = 2L, generation = 1L, snapshotId = "snapshot-a")
+        repository.saveSyncState(oldState)
+
+        val preparation = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-b"))
+        assertThat(repository.stageHistoryEpochBaseline(preparation, listOf(epochBaseline(hostId, sessionId, 10L..11L, 2L, "snapshot-b")))).isTrue()
+        codec.failTargetPointer = true
+
+        assertThat(runCatching { repository.commitHistoryEpochBaseline(preparation) }.exceptionOrNull()).isInstanceOf(IOException::class.java)
+        // This probe runs inside the failed final pointer write and proves Room had already published B.
+        assertThat(targetMirrorWasVisible).isTrue()
+        assertThat(
+            repository.saveHistoryPage(
+                DshHistoryPage(hostId, sessionId, "latest", null, false, entriesJson(historyEntries(20L..20L))),
+                expectedHistoryEpoch = "legacy",
+            ),
+        ).isFalse()
+        assertThat(
+            repository.saveSyncState(
+                epochSyncState(hostId, sessionId, 20L, 1L, "snapshot-a"),
+                expectedHistoryEpoch = "legacy",
+            ),
+        ).isFalse()
+
+        // A new repository instance models the next process opening the encrypted journal.
+        repository = DshSessionCacheRepository(database, DshEncryptedBlobStore(blobRoot, AesGcmSensitiveBlobCodec(key)))
+
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("legacy")
+        assertThat(repository.getHistoryPage(hostId, sessionId, "latest")?.entriesJson).isEqualTo(entriesJson(oldEntries))
+        assertThat(repository.getSyncState(hostId, sessionId)).isEqualTo(oldState)
+        assertHistoryEvents(repository.readHistoryPreview(hostId, sessionId)?.entriesJson, oldEntries)
+
+        assertThat(repository.commitHistoryEpochBaseline(preparation)).isTrue()
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-b")
+        assertHistoryEvents(repository.getHistoryPage(hostId, sessionId, "latest")?.entriesJson, historyEntries(10L..11L))
+        assertThat(repository.getSyncState(hostId, sessionId)?.snapshotId).isEqualTo("snapshot-b")
+    }
+
+    @Test
+    fun historyEpochMigratedSessionCannotReadOldPreviewWhileColdBodyRemainsReadOnly() = runTest {
+        val hostId = "host-a"
+        val warmSession = "warm"
+        val coldSession = "cold"
+        val warmOldEntries = historyEntries(1L..2L)
+        val coldOldEntries = historyEntries(3L..4L)
+        repository.saveHistoryPage(DshHistoryPage(hostId, warmSession, "latest", null, false, entriesJson(warmOldEntries), fetchedAt = 10L))
+        repository.saveHistoryPage(DshHistoryPage(hostId, coldSession, "latest", null, false, entriesJson(coldOldEntries), fetchedAt = 11L))
+        repository.saveSyncState(epochSyncState(hostId, warmSession, 2L, 1L, "snapshot-a"))
+        repository.saveSyncState(epochSyncState(hostId, coldSession, 4L, 1L, "snapshot-a"))
+
+        val preparation = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-b"))
+        assertThat(repository.stageHistoryEpochBaseline(preparation, listOf(epochBaseline(hostId, warmSession, 10L..11L, 2L, "snapshot-b")))).isTrue()
+        assertThat(repository.commitHistoryEpochBaseline(preparation)).isTrue()
+
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-b")
+        assertHistoryEvents(repository.getHistoryPage(hostId, warmSession, "latest")?.entriesJson, historyEntries(10L..11L))
+        assertThat(repository.getHistoryPage(hostId, coldSession, "latest")?.entriesJson).isEqualTo(entriesJson(coldOldEntries))
+        assertThat(repository.listHistoryPages(hostId, coldSession).map(DshHistoryPage::pageKey)).containsExactly("latest")
+        assertThat(repository.listHistoryPageHeaders(hostId, coldSession).map(DshHistoryPageHeader::pageKey)).containsExactly("latest")
+        // Cold fallbacks expose a real body only. They never retain an active Room cursor.
+        assertThat(repository.hasHistoryPage(hostId, coldSession, "latest")).isFalse()
+        assertThat(repository.getSyncState(hostId, coldSession)).isNull()
+
+        testBlobStore().delete(
+            hostId,
+            testBlobStore().namedReference(hostId, "history-preview", historyPreviewName(hostId, warmSession, "epoch-b")),
+        )
+
+        // The active B preview is missing, so a migrated session must not resurrect A's body.
+        assertThat(repository.readHistoryPreview(hostId, warmSession)).isNull()
+        assertHistoryEvents(repository.readHistoryPreview(hostId, coldSession)?.entriesJson, coldOldEntries)
+    }
+
+    @Test
+    fun historyEpochReadyPreparationRestagesChangedIdentityAndDiscardsAnObsoleteTargetAfterReopen() = runTest {
+        val hostId = "host-a"
+        val sessionId = "session-a"
+        repository.saveHistoryPage(
+            DshHistoryPage(hostId, sessionId, "latest", null, false, entriesJson(historyEntries(1L..1L)), fetchedAt = 10L),
+        )
+        repository.saveSyncState(epochSyncState(hostId, sessionId, 1L, 1L, "snapshot-a"))
+
+        val preparationB = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-b"))
+        assertThat(repository.stageHistoryEpochBaseline(preparationB, listOf(epochBaseline(hostId, sessionId, 10L..10L, 2L, "snapshot-b-stale")))).isTrue()
+        // Reusing a READY record with a changed snapshot must replace its staged state.
+        assertThat(repository.stageHistoryEpochBaseline(preparationB, listOf(epochBaseline(hostId, sessionId, 11L..11L, 2L, "snapshot-b-current")))).isTrue()
+
+        // A process can restart while B is staged, then observe a newer server epoch C.
+        repository = DshSessionCacheRepository(database, testBlobStore())
+        val preparationC = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-c"))
+        assertThat(repository.stageHistoryEpochBaseline(preparationC, listOf(epochBaseline(hostId, sessionId, 20L..20L, 3L, "snapshot-c")))).isTrue()
+        assertThat(repository.commitHistoryEpochBaseline(preparationC)).isTrue()
+
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-c")
+        assertHistoryEvents(repository.getHistoryPage(hostId, sessionId, "latest")?.entriesJson, historyEntries(20L..20L))
+        assertThat(repository.getSyncState(hostId, sessionId)).isEqualTo(
+            epochSyncState(hostId, sessionId, lastSeq = 20L, generation = 3L, snapshotId = "snapshot-c"),
+        )
+    }
+
+    @Test
+    fun historyEpochWriteFenceRejectsReadyAndStaleWritesWithoutLosingTheOldAuthority() = runTest {
+        val hostId = "host-a"
+        val warmSession = "warm"
+        val coldSession = "cold"
+        val coldOldEntries = historyEntries(1L..2L)
+        repository.saveHistoryPage(
+            DshHistoryPage(hostId, coldSession, "latest", null, false, entriesJson(coldOldEntries), fetchedAt = 10L),
+        )
+        repository.saveSyncState(epochSyncState(hostId, coldSession, 2L, 1L, "snapshot-a"))
+        val oldEpoch = repository.activeHistoryEpoch(hostId)
+        val preparation = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-b"))
+
+        assertThat(
+            repository.saveHistoryPage(
+                DshHistoryPage(hostId, coldSession, "latest", null, false, entriesJson(historyEntries(3L..4L)), fetchedAt = 11L),
+            ),
+        ).isFalse()
+        assertThat(repository.saveSyncState(epochSyncState(hostId, coldSession, 4L, 1L, "snapshot-a"))).isFalse()
+
+        val baseline = epochBaseline(hostId, warmSession, 10L..11L, 2L, "snapshot-b")
+        assertThat(repository.stageHistoryEpochBaseline(preparation, listOf(baseline))).isTrue()
+        assertThat(repository.commitHistoryEpochBaseline(preparation)).isTrue()
+
+        val staleState = epochSyncState(hostId, warmSession, 99L, 1L, "snapshot-a")
+        assertThat(repository.saveSyncState(staleState, expectedHistoryEpoch = oldEpoch)).isFalse()
+        assertThat(repository.saveSyncState(staleState)).isFalse()
+        assertHistoryEvents(repository.getHistoryPage(hostId, coldSession, "latest")?.entriesJson, coldOldEntries)
+        assertThat(repository.getSyncState(hostId, coldSession)).isNull()
+        assertThat(repository.getSyncState(hostId, warmSession)).isEqualTo(baseline.syncState)
+    }
+
+    @Test
+    fun historyEpochReadyPreparationRestagesWhenBodyCompletionAndProjectionChangeUnderTheSameCursor() = runTest {
+        val hostId = "host-a"
+        val sessionId = "session-a"
+        val staleEntry = historyEntries(10L..10L).single()
+        val currentEntry = staleEntry.copy(
+            eventJson = JSONObject(staleEntry.eventJson)
+                .put("data", JSONObject().put("content", "current-body"))
+                .toString(),
+        )
+        val commonState = epochSyncState(hostId, sessionId, 10L, 2L, "snapshot-b")
+        val stale = DshHistoryEpochBaseline(
+            cacheWrite = DshHistoryCacheWrite(
+                hostId,
+                sessionId,
+                listOf(staleEntry),
+                hasMore = true,
+                projectionsJson = "{\"version\":\"stale\"}",
+                fetchedAt = 20L,
+            ),
+            syncState = commonState.copy(historyComplete = false),
+        )
+        val current = DshHistoryEpochBaseline(
+            cacheWrite = DshHistoryCacheWrite(
+                hostId,
+                sessionId,
+                listOf(currentEntry),
+                hasMore = false,
+                projectionsJson = "{\"version\":\"current\"}",
+                fetchedAt = 21L,
+            ),
+            syncState = commonState.copy(historyComplete = true),
+        )
+
+        val preparation = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-b"))
+        assertThat(repository.stageHistoryEpochBaseline(preparation, listOf(stale))).isTrue()
+        assertThat(repository.stageHistoryEpochBaseline(preparation, listOf(current))).isTrue()
+        assertThat(repository.commitHistoryEpochBaseline(preparation)).isTrue()
+
+        val published = requireNotNull(repository.getHistoryPage(hostId, sessionId, "latest"))
+        assertHistoryEvents(published.entriesJson, listOf(currentEntry))
+        assertThat(published.hasMore).isFalse()
+        assertThat(published.projectionsJson).isEqualTo("{\"version\":\"current\"}")
+        assertThat(repository.getSyncState(hostId, sessionId)?.historyComplete).isTrue()
+    }
+
+    @Test
+    fun secondEpochChangePreservesColdFallbackAndLaterMigrationCannotResurrectItsPreview() = runTest {
+        val hostId = "host-a"
+        val cold = "cold"
+        repository.saveHistoryPage(DshHistoryPage(hostId, cold, "latest", null, false, entriesJson(historyEntries(1L..2L)), fetchedAt = 10L))
+        for ((epoch, sequence) in listOf("epoch-b" to 10L, "epoch-c" to 20L)) {
+            val preparation = requireNotNull(repository.beginHistoryEpochReplacement(hostId, epoch))
+            assertThat(repository.stageHistoryEpochBaseline(preparation, listOf(epochBaseline(hostId, "warm", sequence..sequence, sequence, epoch)))).isTrue()
+            assertThat(repository.commitHistoryEpochBaseline(preparation)).isTrue()
+        }
+        repository = DshSessionCacheRepository(database, testBlobStore())
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-c")
+        assertHistoryEvents(repository.getHistoryPage(hostId, cold, "latest")?.entriesJson, historyEntries(1L..2L))
+        assertHistoryEvents(repository.readHistoryPreview(hostId, cold)?.entriesJson, historyEntries(1L..2L))
+        assertThat(repository.getSyncState(hostId, cold)).isNull()
+        assertThat(repository.hasHistoryPage(hostId, cold, "latest")).isFalse()
+
+        assertThat(
+            repository.savePagedHistory(
+                DshHistoryCacheWrite(hostId, cold, historyEntries(30L..31L), hasMore = false),
+                expectedHistoryEpoch = "epoch-c",
+            ),
+        ).isTrue()
+        testBlobStore().delete(hostId, testBlobStore().namedReference(hostId, "history-preview", historyPreviewName(hostId, cold, "epoch-c")))
+        assertThat(repository.readHistoryPreview(hostId, cold)).isNull()
+    }
+
+    @Test
+    fun unreadableMigratedManifestDefersReplacementWithoutRelabelingTheMirror() = runTest {
+        val hostId = "host-a"
+        val sessionId = "session-a"
+        val preparation = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-b"))
+        assertThat(repository.stageHistoryEpochBaseline(preparation, listOf(epochBaseline(hostId, sessionId, 10L..11L, 2L, "snapshot-b")))).isTrue()
+        assertThat(repository.commitHistoryEpochBaseline(preparation)).isTrue()
+        val store = testBlobStore()
+        val saved = requireNotNull(store.readNamed(hostId, "history-epoch-state", "active"))
+        try {
+            store.writeNamed(hostId, "history-epoch-state", "active", "invalid".toByteArray())
+            repository = DshSessionCacheRepository(database, testBlobStore())
+            assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-b")
+            assertThat(runCatching { repository.beginHistoryEpochReplacement(hostId, "epoch-c") }.isFailure).isTrue()
+            assertHistoryEvents(repository.getHistoryPage(hostId, sessionId, "latest")?.entriesJson, historyEntries(10L..11L))
+            assertThat(repository.getSyncState(hostId, sessionId)?.snapshotId).isEqualTo("snapshot-b")
+            assertThat(store.readNamed(hostId, "history-epoch-state", "active")?.toString(Charsets.UTF_8)).isEqualTo("invalid")
+            store.writeNamed(hostId, "history-epoch-state", "active", saved)
+            assertThat(repository.beginHistoryEpochReplacement(hostId, "epoch-c")).isNotNull()
+        } finally {
+            saved.fill(0)
+        }
+    }
+
+    @Test
+    fun cachedMigratedEpochDoesNotFallBackToLegacyWhenMetadataBecomesInvalid() = runTest {
+        assertCachedMigratedEpochRemainsReadOnly("host-invalid") { store, hostId ->
+            store.writeNamed(hostId, "history-epoch-state", "active", "invalid".toByteArray())
+        }
+    }
+
+    @Test
+    fun cachedMigratedEpochDoesNotFallBackToLegacyWhenMetadataBecomesMissing() = runTest {
+        assertCachedMigratedEpochRemainsReadOnly("host-missing") { store, hostId ->
+            store.delete(hostId, store.namedReference(hostId, "history-epoch-state", "active"))
+        }
+    }
+
+    @Test
+    fun cachedFastPathDoesNotFallBackWhenMetadataTurnsInvalidAfterHealthCheck() = runTest {
+        assertCachedFastPathRemainsReadOnly("host-fast-invalid") { store, hostId ->
+            store.writeNamed(hostId, "history-epoch-state", "active", "invalid".toByteArray())
+        }
+    }
+
+    @Test
+    fun cachedFastPathDoesNotFallBackWhenMetadataDisappearsAfterHealthCheck() = runTest {
+        assertCachedFastPathRemainsReadOnly("host-fast-missing") { store, hostId ->
+            store.delete(hostId, store.namedReference(hostId, "history-epoch-state", "active"))
+        }
+    }
+
+    @Test
+    fun cachedFastPathRejectsLegacyWriteWhenMetadataDisappearsAfterHealthCheck() = runTest {
+        withCachedFastPathMetadataMutation(
+            "host-fast-write",
+            { store, hostId ->
+                store.delete(hostId, store.namedReference(hostId, "history-epoch-state", "active"))
+            },
+        ) { targetEntries, armMutation ->
+            armMutation()
+            assertThat(
+                repository.savePagedHistory(
+                    DshHistoryCacheWrite(
+                        hostId = "host-fast-write",
+                        sessionId = "session-a",
+                        entries = historyEntries(20L..20L),
+                        hasMore = false,
+                    ),
+                ),
+            ).isFalse()
+            assertThat(repository.activeHistoryEpoch("host-fast-write")).isEqualTo("epoch-b")
+            assertHistoryEvents(repository.readHistoryPreview("host-fast-write", "session-a")?.entriesJson, targetEntries)
+        }
+    }
+
+    private suspend fun assertCachedMigratedEpochRemainsReadOnly(
+        hostId: String,
+        corruptMetadata: (DshEncryptedBlobStore, String) -> Unit,
+    ) {
+        val sessionId = "session-a"
+        val legacyEntries = historyEntries(1L..2L)
+        val targetEntries = historyEntries(10L..11L)
+        repository.saveHistoryPage(
+            DshHistoryPage(hostId, sessionId, "latest", null, false, entriesJson(legacyEntries), fetchedAt = 10L),
+        )
+        repository.saveSyncState(epochSyncState(hostId, sessionId, 2L, 1L, "snapshot-a"))
+        val preparation = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-b"))
+        assertThat(
+            repository.stageHistoryEpochBaseline(
+                preparation,
+                listOf(epochBaseline(hostId, sessionId, 10L..11L, 2L, "snapshot-b")),
+            ),
+        ).isTrue()
+        assertThat(repository.commitHistoryEpochBaseline(preparation)).isTrue()
+
+        // This call stores the healthy recovery generation before the metadata is damaged.
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-b")
+        corruptMetadata(testBlobStore(), hostId)
+
+        // The Room marker remains epoch-b. A stale recovery cache must not relabel it as legacy
+        // or reopen the prior legacy preview.
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-b")
+        assertHistoryEvents(repository.readHistoryPreview(hostId, sessionId)?.entriesJson, targetEntries)
+    }
+
+    private suspend fun assertCachedFastPathRemainsReadOnly(
+        hostId: String,
+        corruptMetadata: (DshEncryptedBlobStore, String) -> Unit,
+    ) = withCachedFastPathMetadataMutation(hostId, corruptMetadata) { targetEntries, armMutation ->
+        armMutation()
+        // The fixture atomically damages the named metadata after that verifier has decrypted
+        // valid bytes. The following consumer authority read must use the unchanged Room marker,
+        // rather than its legacy default or a pre-migration fallback preview.
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-b")
+        assertHistoryEvents(repository.readHistoryPreview(hostId, "session-a")?.entriesJson, targetEntries)
+    }
+
+    private suspend fun withCachedFastPathMetadataMutation(
+        hostId: String,
+        corruptMetadata: (DshEncryptedBlobStore, String) -> Unit,
+        block: suspend (targetEntries: List<DshHistoryEntry>, armMutation: () -> Unit) -> Unit,
+    ) {
+        val sessionId = "session-a"
+        val targetEntries = historyEntries(10L..11L)
+        val key = SecretKeySpec(ByteArray(32) { index -> (index + 1).toByte() }, "AES")
+        val delegate = AesGcmSensitiveBlobCodec(key)
+        val externalStore = DshEncryptedBlobStore(blobRoot, delegate)
+        var corruptAfterHealthCheck = false
+        var corruptions = 0
+        val codec = object : DshSensitiveBlobCodec {
+            override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray = delegate.encrypt(plaintext, associatedData)
+
+            override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray {
+                val plaintext = delegate.decrypt(ciphertext, associatedData)
+                if (corruptAfterHealthCheck) {
+                    corruptAfterHealthCheck = false
+                    corruptMetadata(externalStore, hostId)
+                    corruptions++
+                }
+                return plaintext
+            }
+        }
+        repository = DshSessionCacheRepository(database, DshEncryptedBlobStore(blobRoot, codec))
+
+        repository.saveHistoryPage(
+            DshHistoryPage(hostId, sessionId, "latest", null, false, entriesJson(historyEntries(1L..2L)), fetchedAt = 10L),
+        )
+        repository.saveSyncState(epochSyncState(hostId, sessionId, 2L, 1L, "snapshot-a"))
+        val preparation = requireNotNull(repository.beginHistoryEpochReplacement(hostId, "epoch-b"))
+        assertThat(
+            repository.stageHistoryEpochBaseline(
+                preparation,
+                listOf(epochBaseline(hostId, sessionId, 10L..11L, 2L, "snapshot-b")),
+            ),
+        ).isTrue()
+        assertThat(repository.commitHistoryEpochBaseline(preparation)).isTrue()
+
+        // Seed a healthy generation. The next metadata decrypt occurs in the fast verifier.
+        assertThat(repository.activeHistoryEpoch(hostId)).isEqualTo("epoch-b")
+        block(targetEntries) { corruptAfterHealthCheck = true }
+        assertThat(corruptions).isEqualTo(1)
+    }
+
+    // Compare every event/view field and its order; JSON object key order and absent null views
+    // are serialization choices made by the canonical writer and preview projector.
+    private fun assertHistoryEvents(actualJson: String?, expected: List<DshHistoryEntry>) {
+        fun jsonValue(value: Any?): Any? = when (value) {
+            null, JSONObject.NULL -> null
+            is JSONObject -> value.keys().asSequence().associateWith { jsonValue(value.get(it)) }
+            is JSONArray -> (0 until value.length()).map { jsonValue(value.get(it)) }
+            else -> value
+        }
+        fun normalized(entry: DshHistoryEntry) = jsonValue(JSONObject(entry.eventJson)) to
+            entry.viewJson?.let { jsonValue(JSONObject(it)) }
+        val actual = decodeHistoryEntriesJson(requireNotNull(actualJson)).map(::normalized)
+        assertThat(actual).containsExactlyElementsOf(expected.map(::normalized))
+    }
+
     private fun repairManifestName(owner: DshHistoryOwner): String = MessageDigest.getInstance("SHA-256")
         .digest("${owner.hostId}\u0000${owner.sessionId}".toByteArray(Charsets.UTF_8))
         .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
@@ -1281,6 +2204,42 @@ class DshSessionCacheRepositoryTest {
         blobRoot,
         AesGcmSensitiveBlobCodec(SecretKeySpec(ByteArray(32) { index -> (index + 1).toByte() }, "AES")),
     )
+
+    private fun epochBaseline(
+        hostId: String,
+        sessionId: String,
+        sequences: LongRange,
+        generation: Long,
+        snapshotId: String,
+    ): DshHistoryEpochBaseline = DshHistoryEpochBaseline(
+        cacheWrite = DshHistoryCacheWrite(hostId, sessionId, historyEntries(sequences), hasMore = false, fetchedAt = 20L),
+        syncState = epochSyncState(hostId, sessionId, sequences.last, generation, snapshotId),
+    )
+
+    private fun epochSyncState(
+        hostId: String,
+        sessionId: String,
+        lastSeq: Long,
+        generation: Long,
+        snapshotId: String,
+    ): DshSessionSyncState = DshSessionSyncState(
+        hostId = hostId,
+        sessionId = sessionId,
+        lastAppliedSeq = lastSeq,
+        lastKnownServerSeq = lastSeq,
+        oldestCachedSeq = lastSeq,
+        historyComplete = true,
+        generation = generation,
+        snapshotId = snapshotId,
+        baselineSeq = lastSeq,
+        baselineEstablished = true,
+        lastNotifiedSeq = lastSeq,
+        updatedAt = 30L,
+    )
+
+    private fun historyPreviewName(hostId: String, sessionId: String, historyEpoch: String): String = MessageDigest.getInstance("SHA-256")
+        .digest("$hostId\u0000$sessionId\u0000$historyEpoch".toByteArray(Charsets.UTF_8))
+        .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
 
     private fun historyEntries(sequences: LongRange): List<DshHistoryEntry> = sequences.map { sequence ->
         DshHistoryEntry(

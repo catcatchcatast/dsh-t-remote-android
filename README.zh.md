@@ -1,150 +1,146 @@
-# DSH T-remote
+# DSH T-remote — 安卓客户端
 
-[English](README.md)
+**DeepSeek Harness 手机端 · 原生会话 · SSH · Tailscale**
 
-> **当前版本：DSH 0.1.2 预览版**
->
-> 兼容 DeepSeek Harness `0.1.2-rc.1`。DSH 0.1.5 正在适配，目前尚未支持，也没有发布日期承诺。
+[English](README.md) · [主机配置](docs/host-setup.zh.md) · [构建说明](docs/development.md) · [发布下载](https://github.com/catcatchcatast/dsh-t-remote-android/releases) · [远程插件](https://github.com/catcatchcatast/dsh-remote-hosts)
 
-DSH T-remote 是面向 Android 8 及以上系统的原生多主机 DeepSeek Harness（DSH）客户端。它在一个 App 中提供 DSH 会话、SSH 终端和内置用户态 Tailscale 连接。每台电脑继续使用自己的 DSH Runtime（运行时）、账号、工作区、会话和任务。
+通过原生 Android 界面操作电脑上的 DSH 任务。DSH T-remote 将多主机会话、审批、提问、加密本地历史、真实 SSH 终端和内嵌用户态 Tailscale 连接放在同一个应用中。
 
-[下载预览 APK](https://github.com/catcatchcatast/dsh-t-remote-android/releases/tag/v0.1.2-preview) · [主机配置](docs/host-setup.zh.md) · [架构说明](docs/architecture.md) · [远程插件](https://github.com/catcatchcatast/dsh-remote-hosts)
+这是社区客户端，并非 DeepSeek 官方产品。模型调用和任务执行留在所选电脑，手机使用该主机的 DSH 和已配置供应商。
 
-公开 APK 是用于测试的 OSS Debug（开源调试）预览包，实际包名为 `com.dsh.t.remote.debug`，通过应用商店以外的方式安装。
+## 版本状态：下载前先看
+
+| 对象 | 版本／目标 | 状态 |
+| --- | --- | --- |
+| 当前源码 | DSH `0.1.5-rc.2` | 已适配的预览源码；新版公开 APK 待发布 |
+| 发布构建默认值 | `1.10.7-135-publication`，版本码 `11007135` | 源码元数据，不是已经发布的 APK |
+| 已有 `v0.1.2-preview` APK | `1.10.7-121-publication-oss`，DSH `0.1.2-rc.1` | 旧版 OSS 调试签名预发布包 |
+| Android 基线 | Android 8／API 26 及以上 | 各设备实际行为仍需验证 |
+| 保留的运行时兼容路径 | `0.1.2-rc.1` | 需搭配对应适配包验证 |
+| 其他 DSH 版本 | 包括正式版 0.1.5 | 未声明兼容 |
+
+**旧 Release（发布下载区）APK 不是当前 rc.2 源码的构建包。** 使用 rc.2 请构建当前源码，或等待匹配的新预览下载。公开调试包名为 `com.dsh.t.remote.debug`，用于测试；正式签名材料由外部配置提供。
+
+## 任务留在主机，手机负责交互
+
+- 在手机创建或继续任务，项目文件和模型执行仍在所选电脑。
+- 阅读正文、思考和工具摘要，批准待处理动作或回答结构化问题。
+- 排队消息、插话或中断运行，无需切换到远程网页。
+- 主机离线时查看已有缓存，并用相同主机路由打开真实 SSH 终端。
+
+![DSH T-remote 连接与缓存示意](docs/assets/readme/overview.drawio.svg)
+
+*图中展示连接原理，并非实机截图或性能测量。所有标签均为通用名称，不含个人主机、账号、设备或会话。*
 
 ## 项目优点
 
-- **原生 Android 界面。** 会话、项目导航、审批、提问、模型选择、通知和终端由 Jetpack Compose 在手机本地渲染，不加载远端网页。
-- **多台主机独立。** Windows 与 Linux 电脑分别保存连接状态、项目、会话、草稿、缓存和终端归属。
-- **私有网络链路。** App 可通过内置用户态 `tsnet` 或普通 SSH 路由访问主机，DSH 仍只监听电脑回环地址。
-- **缓存会话快速可读。** 先显示加密保存的真实正文预览，再按服务端顺序补齐近期历史和网络增量。
-- **降低默认传输量。** 工具卡片默认加载安全摘要，完整参数、输出和差异只在用户展开详情时获取。
-- **远端任务不中断。** 关闭 App 或手机断线不会停止主机上正在执行的任务；重连后从已持久化事件序号继续同步。
-- **故障隔离。** 单台主机离线、单个会话失败或某页工具详情失败，不会使其他主机和会话失效。
-- **集成真实 SSH 终端。** 会话与终端共用明确的主机身份和路由，不会混淆不同电脑的终端归属。
+| 设计 | 使用价值 |
+| --- | --- |
+| 原生 Jetpack Compose 界面 | 会话导航、控件和渲染在手机完成，不依赖远程 WebView（内嵌网页）。 |
+| 独立主机身份 | 连接状态、项目、会话、草稿、缓存和终端保持所属主机。 |
+| SSH 与内嵌用户态网络 | 经指纹验证的 SSH 直连或 Tailscale 连接；内嵌节点不通过 Android `VpnService` 接管其他应用流量。 |
+| 缓存正文优先 | 先显示本地加密预览，再补齐近期历史并合并网络增量。 |
+| 工具详情按需 | 正文和思考正常加载，完整工具参数、输出、差异等点击后读取。 |
+| 序号持久化同步 | 重连后补齐已确认缺口；关闭手机客户端本身不停止主机任务。 |
+
+速度取决于设备、缓存准备、历史量、主机与网络条件。上述机制不代表已达到 300ms 首次可读保证。
 
 ## 功能列表
 
-| 功能 | 用户可以做什么 | 0.1.2 预览版 |
-| --- | --- | --- |
-| 主机管理 | 添加、编辑、连接、断开和区分多台 SSH/DSH 主机。 | 已提供 |
-| 内置 Tailnet | 登录用户态 Tailscale 节点，不申请 Android `VpnService`，也不接管其他 App 流量。 | 已提供 |
-| SSH 认证 | 生成 Ed25519 密钥、使用 Android Keystore（安卓密钥库）保护、确认主机指纹并按主机认证。 | 已提供 |
-| 工作区与会话浏览 | 浏览各主机项目和会话，按项目/时间分组，搜索、重命名、分支、归档和新建会话。 | 已提供 |
-| 原生会话时间线 | 显示用户/助手正文、思考、Markdown、工具摘要、Goal/Todo 和子代理归属。 | 已提供 |
-| 发送与干预 | 发送、排队、干预、编辑或删除排队消息，并中断当前运行。 | 已提供 |
-| 审批 | 自动显示作出决定所需的上下文，并保持跨客户端批准/拒绝状态一致。 | 已提供 |
-| 结构化提问 | 逐题回答、跳过、使用自由文本，并保留发送中、成功和失败反馈。 | 已提供 |
-| 模型选择 | 读取主机模型目录，通过兼容 rc.1 接口保存每个会话的选择状态。 | 已提供 |
-| 工具详情按需加载 | 工具卡片默认折叠，只请求用户选择的参数、结果、输出或差异页。 | 已提供 |
-| 加密本地缓存 | 缓存会话历史、首屏预览、草稿和有界工具详情页，不把秘密写入日志。 | 已提供 |
-| 增量同步 | 全局监听主机新事件，补齐已确认的序列缺口，去重，并避免主动加载全部冷历史。 | 已提供 |
-| 后台更新 | 在系统和应用设置允许时，为活动的非归档任务继续同步和通知。 | 已提供 |
-| 通知 | 区分历史补齐和实时通知，锁屏脱敏，并跳转到正确主机和会话。 | 已提供 |
-| SSH 终端 | 在多台主机上运行多个真实 PTY（伪终端）会话，并保持稳定归属。 | 已提供 |
-| 附件与传输 | 隔离草稿/历史附件，并在主机能力支持时执行可续传、可校验的传输。 | 已提供 |
-| 离线行为 | 读取已缓存的会话和工具详情页；未缓存内容明确提示不可用，不用空结果冒充成功。 | 已提供 |
+下列能力已在预览源码中实现；主机能力、权限、Android 后台限制和对应远程适配包决定实际可用性。
 
-## 连接架构
-
-```text
-DSH T-remote（Android）
-       |
-       +---- 内置用户态 Tailnet --------+
-       |                                |
-       +---- 普通网络路由 ---------------+--> SSH 主机身份校验
-                                              |
-                                              +--> 真实 SSH 终端
-                                              |
-                                              +--> 回环转发
-                                                   127.0.0.1:<dshPort>
-                                                          |
-                                                          v
-                                                   DSH 0.1.2-rc.1
-```
-
-App 是原生 API 客户端，不包含 WebView、iframe、远端 DSH 页面或 Web 模式切换。配置的 DSH 地址不存在时，客户端只允许通过已认证连接执行固定的 `dsh web-background --host 127.0.0.1 --port <validated-port>` 引导命令。
-
-## 当前发布状态
-
-| 项目 | 内容 |
+| 领域 | 功能 |
 | --- | --- |
-| Release | `v0.1.2-preview` |
-| 兼容 DSH Runtime | `0.1.2-rc.1` |
-| 最低 Android | Android 8 / API 26 |
-| APK 版本 | `1.10.7-121-publication-oss` |
-| APK 包名 | `com.dsh.t.remote.debug` |
-| 签名 | Android 标准调试证书、APK Signature Scheme v2 |
-| 原生 ABI | `arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64` |
-| 许可证 | Apache-2.0，并保留 ConnectBot 与第三方声明 |
+| 主机与连接 | 添加／编辑主机、连接／断开、切换所属主机、确认 SSH 指纹和使用公钥认证；私钥受保护。 |
+| 内嵌 Tailscale | 登录用户态 Tailnet（Tailscale 私有网络）节点并为应用连接提供路由，也支持常规 SSH 直连。 |
+| 项目与会话 | 按项目／时间浏览、搜索、创建、重命名、分叉、归档；保留主机归属，较新的项目活动和会话靠前。 |
+| 会话时间线 | 用户／助手正文、流式输出、思考、Markdown、工具摘要、Goal／Todo（目标／待办）及子代理归属。 |
+| 输入与任务控制 | 发送、排队、插话、编辑／删除排队消息、中断及本地草稿恢复。 |
+| 审批与提问 | 必要决定上下文自动提供；批准／拒绝、多端交互同步、逐题回答、跳过和自由文本替代。 |
+| 模型 | 读取所选主机目录，通过协商后的运行时接口保留会话模型选择。 |
+| 工具详情 | 默认折叠，点击读取所选参数／结果／输出／差异页，加密缓存并显式翻页。 |
+| 本地缓存与离线 | 加密历史、首屏预览、正文块、草稿和有界详情页；未缓存内容提示不可用，不以空结果冒充成功。 |
+| 后台同步 | 每主机一次非归档会话全局事件流、已确认缺口恢复、去重和序号持久化；受后台设置与系统限制。 |
+| 通知 | 区分历史追平与实时完成／交互，锁屏脱敏，并跳转到所属会话。 |
+| SSH 终端 | 真实 PTY（伪终端）通道、多终端会话及稳定主机／终端身份。 |
+| 附件与文件 | 区分草稿与历史附件；传输、续传和校验行为取决于主机声明的支持能力。 |
 
-当前 APK 用于侧载测试。正式发布签名由仓库外配置提供，不进入公开仓库。
+### 哪些内容自动加载
 
-## 即将适配与计划发布
+聊天正文和思考正文正常加载。工具卡片默认接收工具名、简短操作说明、状态、耗时和错误摘要；完整参数、命令、原始输出和代码差异等点击后加载。审批必要内容例外：为作出决定所需的信息仍自动显示。
 
-下一阶段公开版本聚焦 DSH 0.1.5 兼容：
+已下载的详情页保留在有容量上限的加密缓存中，默认总额 **128 MiB**；命中的页离线可读。重新进入会话仍默认折叠，不自动下载剩余所有页。
 
-- 根据确认后的 0.1.5 接口适配会话事件、历史、交互、审批、提问、模型选择和主机能力发现；
-- 在配套远程插件通过验证后更新 App 内嵌兼容包；
-- 保持当前原生界面、加密缓存、主机隔离和工具详情按需加载边界；
-- 发布新的已测试 APK、第三方许可证归档、源码来源和 SHA-256。
+### rc.2 这轮更新
 
-当前 App 尚不支持 DSH 0.1.5。除上述兼容适配外，暂未公布其他新增功能或发布日期。
+- 运行时协商、历史世代和手机流式正文适配。
+- 加密分块读写与历史世代读取门闩。
+- 草稿持久化移出主线程阻塞路径。
+- 合并主机摘要落盘，并延后已追平但末序号未知、曾阻塞同步的冷会话。
 
-## 快速开始
+当前快照导入的 36 个代码／测试文件已与开发来源核对，保留合成主机夹具脱敏。本轮未从公开快照重新构建或安装；开发验证不替代完整公开发布验收。来源见 [SOURCE_SNAPSHOT.md](SOURCE_SNAPSHOT.md)。
 
-### 前置条件
+## 安装与连接
 
-- Android 8 或更高版本
-- 安装 OpenSSH Server 的 Windows 或 Linux 目标电脑
-- 每台电脑安装并完成登录的 DSH `0.1.2-rc.1`
-- 已独立核对的 SSH 主机指纹和公钥登录
-- 使用内置 Tailnet 路由时，目标电脑需加入同一 Tailscale 网络
+### 先选择匹配组合
 
-### 安装并连接
+使用旧 APK 时，请按 [`v0.1.2-preview`](https://github.com/catcatchcatast/dsh-t-remote-android/releases/tag/v0.1.2-preview) 配套 rc.1 主机适配包，安装前校验 SHA-256（文件内容哈希）。
 
-1. 从当前 Release 下载 APK 和 `.sha256` 文件。
-2. 侧载前核对 APK 哈希。
-3. 启动内置 Tailnet，或选择已有的普通 SSH 路由。
-4. 在 App 中生成 Ed25519 密钥，只把公钥安装到目标电脑。
-5. 添加主机，填写 SSH 路由和 DSH 回环端口。
-6. 先打开终端，确认连接到预期主机。
-7. 连接 DSH，在“会话”页选择该主机并打开项目。
+使用当前 rc.2 源码时，按下文构建，并安装对应的 [Remote Hosts 源码包](https://github.com/catcatchcatast/dsh-remote-hosts)。不要把旧 APK／清单与新源码混合后直接假定兼容。
 
-Windows 与 Ubuntu 的完整配置流程见 [docs/host-setup.zh.md](docs/host-setup.zh.md)。
+### 主机前提与连接流程
 
-## 构建与测试
+1. 准备 Android 8+ 手机、安装 OpenSSH Server 的 Windows 或 Linux 电脑，以及已登录的 DSH。
+2. DSH 保持监听主机回环地址。独立核对 SSH 指纹并准备公钥登录。
+3. 使用内嵌 Tailnet 时，目标电脑安装 Tailscale，手机内嵌节点登录适当的网络。
+4. 在应用生成 Ed25519 密钥，只把公钥安装到主机。
+5. 添加主机 SSH 路由和 DSH 端口，先测试终端并确认主机身份。
+6. 连接 DSH、选择主机并打开项目／会话；按需启用后台同步，并核对系统后台权限。
 
-仓库包含 Gradle Wrapper 和已锁定的 Go bridge（桥接层）依赖。Android SDK、JDK、Go、gomobile 和签名配置见 [docs/development.md](docs/development.md)。
+详见 [主机配置](docs/host-setup.zh.md)。连接与安全模型：[架构](docs/architecture.md)、[安全说明](docs/security.md)。
+
+## 构建与验证
+
+仓库包含完整 Android 源码、Gradle Wrapper（固定版本构建入口）、Go 桥接源码及锁定依赖。需要 JDK 17、[构建说明](docs/development.md) 指定的 SDK／NDK 和 `tailscale-bridge/go.mod` 声明的 Go 版本。
+
+先通过 `tools/prepare-plugin-assets.ps1` 准备锁定的旧主机引导归档；它是独立兼容回退，不是 rc.2 主机包集合。然后执行：
 
 ```powershell
+Push-Location tailscale-bridge
+go test ./...
+.\build-aar.ps1
+Pop-Location
 .\gradlew.bat :app:assembleOssDebug
 ```
 
-发布签名通过仓库外 Gradle 属性提供。Keystore、密码、`local.properties`、APK、日志和机器专属路径不得进入 Git 历史。
+Gradle 的 `preBuild` 也会调用桥接构建。上述分层命令便于区分 Go 与应用构建失败。发布版本可通过 Gradle 属性覆盖，不依赖私人开发标签。正式签名通过外部配置提供，签名文件和 `local.properties` 不进入 Git。
+
+## 下一次发布与当前限制
+
+- 从最终脱敏源码构建新版 OSS 调试预览 APK，并配套远程包。
+- 核对 APK、全部原生 ABI（处理器架构）、内嵌归档、签名、隐私、NOTICE 和第三方许可。
+- 组合兼容检查完成后发布 SHA-256 与来源清单。
+
+全部旧缓存缺页补齐、持续低延迟首屏及所有网络／后台／稳定负载场景尚未声明验收通过。首屏预览不是完整历史，也不推进同步游标。不承诺新增产品功能或发布日期。
+
+## 仓库导航
 
 | 路径 | 职责 |
 | --- | --- |
-| `app/src/main` | Android App、Compose UI、持久化、同步、DSH 客户端和终端集成。 |
-| `tailscale-bridge` | 固定版本的 Go/tsnet 桥接层与加密状态存储。 |
-| `tools/prepare-plugin-assets.ps1` | 校验固定版本的兼容包，再写入构建时生成的 Android 资源位置。 |
-| `docs` | 架构、配置、安全、开发和第三方许可证。 |
-| `tools` | 使用示例默认值的构建与主机配置辅助工具。 |
+| `app/src/main` | Compose 界面、持久化、DSH 协议、同步和终端。 |
+| `app/src/test`、`app/src/sharedTest` | 合成协议、缓存和界面回归测试。 |
+| `tailscale-bridge` | Go／tsnet 桥接、状态存储和锁定的 Go 依赖。 |
+| `tools/prepare-plugin-assets.ps1` | 校验并准备独立的旧主机回退包。 |
+| `docs` | 主机配置、架构、安全、构建与第三方许可。 |
 
-## 安全与隐私
+## 支持、隐私和许可证
 
-- DSH 保持监听目标主机的回环地址。
-- 必须独立核对 SSH 主机密钥；指纹变化时直接失败。
-- 私钥由 Android Keystore 保护，文档流程不会导出私钥。
-- DSH 缓存和内置 Tailnet 状态使用加密本地存储。
-- 公开 Issue 不得包含凭据、授权 URL、真实 IP、主机名、设备序列号、私人日志、签名材料或会话正文。
+普通支持：[GitHub Issues](https://github.com/catcatchcatast/dsh-t-remote-android/issues)。私人诊断与安全报告：[catcatchcatast@gmail.com](mailto:catcatchcatast@gmail.com)。
 
-普通问题使用 [GitHub Issues](https://github.com/catcatchcatast/dsh-t-remote-android/issues)。私人日志与安全报告发送至 `catcatchcatast@gmail.com`；详见 [SECURITY.md](SECURITY.md)、[SUPPORT.md](SUPPORT.md) 和 [docs/security.md](docs/security.md)。
+不要在公开问题或截图中包含令牌、授权 URL、私钥、真实 IP／主机名、序列号、签名资料或会话正文。本地 DSH 缓存和内嵌网络状态加密保存；主机密钥变化须独立核对。
 
-## 贡献、发布与许可证
+[贡献规范](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [支持渠道](SUPPORT.md) · [发布要求](RELEASES.md)
 
-贡献规则见 [CONTRIBUTING.md](CONTRIBUTING.md)。APK 与许可证归档放在 [GitHub Releases](https://github.com/catcatchcatast/dsh-t-remote-android/releases)，并提供 SHA-256；发布规则见 [RELEASES.md](RELEASES.md)。
+项目自有代码使用 **Apache-2.0**。ConnectBot 和其他第三方组件保留原版权和许可：[LICENSE](LICENSE)、[NOTICE](NOTICE)、[第三方许可证](docs/third-party-licenses.md)。
 
-项目原创代码采用 Apache-2.0。ConnectBot 与其他第三方组件继续适用各自的版权和许可证；详见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 和[第三方许可证台账](docs/third-party-licenses.md)。
-
-检索关键词：DeepSeek Harness、DSH、Android client、mobile client、remote hosts、remote plugin、multi-host、SSH、Tailscale、DSH 安卓客户端、DSH 手机端、多主机客户端。
+配套项目：[DSH Remote Hosts 远程插件](https://github.com/catcatchcatast/dsh-remote-hosts)。检索关键词：DSH 安卓客户端、DSH 手机端、多主机客户端、DeepSeek Harness Android client、mobile client、SSH、Tailscale。

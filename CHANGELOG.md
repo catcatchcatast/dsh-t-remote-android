@@ -1,5 +1,11 @@
 # DSH T-remote change log
 
+## Unreleased — DSH 0.1.5-rc.2 source preview
+
+- Runtime negotiation, history epoch fences, and streaming assistant projection.
+- Chunked authenticated encryption, off-main draft persistence, coalesced summaries, and cold-session synchronization fixes.
+- Sanitized source synchronization only; existing 0.1.2 Release binaries are unchanged.
+
 ## 1.10.7-121-publication-oss — DSH 0.1.2 Preview
 
 - Published the Android 8+ multi-host DSH client and SSH terminal source for

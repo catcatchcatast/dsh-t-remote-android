@@ -7,13 +7,17 @@ package com.dsh.t.remote.dsh
 
 import com.dsh.t.remote.model.DshApiError
 import com.dsh.t.remote.model.DshApiResult
+import com.dsh.t.remote.model.DshAssistantStreamChunk
 import com.dsh.t.remote.model.DshDetailsRef
+import com.dsh.t.remote.model.DshHistoryEntry
 import com.dsh.t.remote.model.DshSessionRef
 import com.dsh.t.remote.model.HostId
 import com.dsh.t.remote.runtime.catalogDiagnosticReason
 import com.dsh.t.remote.runtime.shouldQuarantineSubagentSyncFailure
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -36,6 +40,29 @@ class DshMobileApiV3Test {
     private val host = HostId("host-a")
     private val session = DshSessionRef(host, "s-1")
     private val detailRef = DshDetailsRef(5, 1, "tool.call.arguments")
+
+    @Test
+    fun v3History_decodesOnlySafeAssistantStreamBaselineMembers() = runBlocking {
+        val transport = QueueHttpTransport(
+            listOf(
+                HttpTransportResponse(
+                    200,
+                    """{"sessionId":"s-1","hasMore":false,"events":[],"assistantStream":{"revision":9,"activeAttempt":{"attemptId":"attempt-1","startedAfterSeq":4,"turn":2,"step":0,"nextIndex":2,"stream":[{"type":"chunk","time":10,"chunk":{"type":"text-delta","index":0,"text":"live"}},{"type":"chunk","time":11,"chunk":{"type":"tool-call-delta","arguments":"do-not-retain"}}]}}}""",
+                ),
+            ),
+        )
+
+        val history = client(transport).sessionSyncV3History(session) as DshApiResult.Success
+        val baseline = history.value.assistantStream
+        val attempt = baseline?.activeAttempt
+
+        assertEquals(9L, baseline?.revision)
+        assertEquals("attempt-1", attempt?.attemptId)
+        assertEquals(2, attempt?.stream?.size)
+        assertTrue(attempt?.stream?.first()?.chunk is DshAssistantStreamChunk.Text)
+        assertTrue(attempt?.stream?.last()?.chunk is DshAssistantStreamChunk.Ignored)
+        assertFalse(attempt.toString().contains("do-not-retain"))
+    }
 
     @Test
     fun v3RoutesDecodeActualDirectShapesAndKeepHostScope() = runBlocking {
@@ -294,7 +321,7 @@ class DshMobileApiV3Test {
     }
 
     @Test
-    fun v3EventsRejectMalformedDataAndRetainGlobalControlWithoutSession() = runBlocking {
+    fun v3EventsRejectUnknownBlankSessionAndRetainOnlyKnownGlobalControls() = runBlocking {
         val malformed = RecordingSseTransport(
             flowOf("data: {\"type\":\"tool/call\",\"body\":{}}\n\n"),
         )
@@ -307,16 +334,35 @@ class DshMobileApiV3Test {
         assertTrue(malformedError is MobileSyncReadException)
         assertTrue((malformedError as MobileSyncReadException).apiError is com.dsh.t.remote.model.DshApiError.Protocol)
 
-        val global = RecordingSseTransport(
-            flowOf("data: {\"type\":\"control/stream-error\"}\n\n"),
+        val globalTypes = listOf(
+            "control/history-baseline",
+            "control/workspace-baseline",
+            "control/workspace-archived",
+            "control/workspace-update",
+            "control/baseline-required",
+            "control/stream-error",
+            "control/stream-overflow",
         )
-        val event = DshMobileApiClient(host, EmptyHttpTransport, global, Dispatchers.Unconfined)
+        val global = RecordingSseTransport(
+            flowOf(*globalTypes.map { type -> "data: {\"type\":\"$type\"}\n\n" }.toTypedArray()),
+        )
+        val events = DshMobileApiClient(host, EmptyHttpTransport, global, Dispatchers.Unconfined)
             .sessionSyncV3Events()
-            .take(1)
+            .take(globalTypes.size)
             .toList()
-            .single()
-        assertEquals("", event.sessionId)
-        assertEquals("control/stream-error", event.type)
+        assertEquals(globalTypes, events.map { it.type })
+        assertTrue(events.all { it.sessionId.isEmpty() })
+
+        val unknown = RecordingSseTransport(
+            flowOf("data: {\"type\":\"control/unknown\"}\n\n"),
+        )
+        val unknownError = runCatching {
+            DshMobileApiClient(host, EmptyHttpTransport, unknown, Dispatchers.Unconfined)
+                .sessionSyncV3Events()
+                .take(1)
+                .toList()
+        }.exceptionOrNull()
+        assertTrue(unknownError is MobileSyncReadException)
 
         val eof = RecordingSseTransport(flowOf())
         val eofError = runCatching {
@@ -325,6 +371,141 @@ class DshMobileApiV3Test {
                 .toList()
         }.exceptionOrNull()
         assertTrue(eofError is MobileSyncReadException)
+    }
+
+    @Test
+    fun negotiatedV3MuxAcceptsGlobalBaselineThenRoutesKnownControlsAndDurableEvent() = runBlocking {
+        val transport = QueueHttpTransport(
+            listOf(
+                HttpTransportResponse(
+                    200,
+                    """{"protocolVersion":3,"capability":"mobile-session-sync-v3","capabilities":["history-epoch-v1"],"historyEpoch":"epoch-a","historyEpochMode":"epoch","limits":{"maxRequestBytes":65536,"maxEvents":128,"maxBytes":524288,"maxDetailChunkBytes":65536,"maxHistoryPages":64}}""",
+                ),
+            ),
+        )
+        val stream = RoutingSseTransport(
+            flow {
+                emit("data: {\"sessionId\":\"\",\"type\":\"control/history-baseline\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"body\":{\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"baselineRequired\":false}}\n\n")
+                emit("data: {\"sessionId\":\"\",\"type\":\"control/workspace-baseline\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"body\":{}}\n\n")
+                emit("data: {\"sessionId\":\"\",\"type\":\"control/workspace-archived\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"body\":{}}\n\n")
+                emit("data: {\"sessionId\":\"\",\"type\":\"control/workspace-update\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"body\":{}}\n\n")
+                emit("data: {\"sessionId\":\"\",\"type\":\"control/baseline-required\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"body\":{}}\n\n")
+                emit("data: {\"sessionId\":\"s-1\",\"seq\":7,\"time\":70,\"type\":\"assistant/message\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"body\":{}}\n\n")
+                awaitCancellation()
+            },
+        )
+        val api = NegotiatedDshMobileApi(
+            DshMobileApiClient(host, transport, stream, Dispatchers.Unconfined),
+            normalize = { event ->
+                DshHistoryEntry("""{"seq":${event.seq},"type":"assistant/message"}""", null)
+            },
+        )
+
+        val events = api.muxEvents().take(5).toList()
+
+        assertEquals(
+            listOf("workspace-baseline", "workspace-archived", "workspace-update", "baseline-required"),
+            events.dropLast(1).map { (it as DshMuxEvent.Raw).method },
+        )
+        val durable = events.last() as DshMuxEvent.SessionEvent
+        assertEquals("s-1", durable.sessionId)
+        assertEquals("epoch-a", durable.historyEpoch)
+        assertTrue(stream.paths.any { it.startsWith("/api/mobile/v3/events") })
+        assertEquals(
+            "epoch-a",
+            stream.paths.zip(stream.requestHeaders)
+                .single { (path, _) -> path.startsWith("/api/mobile/v3/events") }
+                .second["x-dsh-history-epoch"],
+        )
+    }
+
+    @Test
+    fun negotiatedV3BindsEpochToEveryStatefulHttpAndSseRequest() = runBlocking {
+        val transport = QueueHttpTransport(
+            listOf(
+                HttpTransportResponse(
+                    200,
+                    """{"protocolVersion":3,"capability":"mobile-session-sync-v3","capabilities":["history-epoch-v1"],"historyEpoch":"epoch-a","historyEpochMode":"epoch","limits":{"maxRequestBytes":65536,"maxEvents":128,"maxBytes":524288,"maxDetailChunkBytes":65536,"maxHistoryPages":64}}""",
+                ),
+                HttpTransportResponse(
+                    200,
+                    """{"protocolVersion":3,"snapshotId":"snapshot-a","observedAt":1,"partial":false,"sessions":[],"historyEpoch":"epoch-a","historyEpochMode":"epoch"}""",
+                ),
+                HttpTransportResponse(
+                    200,
+                    """{"sessionId":"s-1","hasMore":false,"events":[],"historyEpoch":"epoch-a","historyEpochMode":"epoch"}""",
+                ),
+                HttpTransportResponse(
+                    200,
+                    """{"sessionId":"s-1","acknowledgedSeq":-1,"firstSeq":0,"throughSeq":0,"lastSeq":0,"lastSeqKnown":true,"caughtUp":true,"scanLimitReached":false,"hasMore":false,"events":[],"historyEpoch":"epoch-a","historyEpochMode":"epoch"}""",
+                ),
+                HttpTransportResponse(
+                    200,
+                    """{"sessionId":"s-1","seq":5,"version":1,"field":"tool.call.arguments","offset":0,"nextOffset":2,"totalBytes":2,"done":true,"text":"{}","historyEpoch":"epoch-a","historyEpochMode":"epoch"}""",
+                ),
+                HttpTransportResponse(
+                    200,
+                    """{"sessionId":"s-1","seq":5,"version":1,"field":"tool.call.arguments","offset":0,"nextOffset":2,"totalBytes":2,"done":true,"text":"{}","historyEpoch":"epoch-a","historyEpochMode":"epoch"}""",
+                ),
+            ),
+        )
+        val stream = RoutingSseTransport(
+            flow {
+                emit("data: {\"sessionId\":\"\",\"type\":\"control/history-baseline\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"body\":{\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"baselineRequired\":false}}\n\n")
+                emit("data: {\"sessionId\":\"\",\"type\":\"control/workspace-baseline\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\",\"body\":{}}\n\n")
+                awaitCancellation()
+            },
+        )
+        val api = NegotiatedDshMobileApi(
+            DshMobileApiClient(host, transport, stream, Dispatchers.Unconfined),
+        )
+
+        assertTrue(api.sessionSyncSnapshot() is DshApiResult.Success)
+        assertTrue(api.history(session, beforeSeq = null) is DshApiResult.Success)
+        assertTrue(api.historyDelta(session, afterSeq = -1L) is DshApiResult.Success)
+        assertTrue(api.sessionSyncV3Details(session, detailRef) is DshApiResult.Success)
+        assertTrue(api.sessionSyncV3DetailsPost(session, detailRef) is DshApiResult.Success)
+        assertEquals("workspace-baseline", (api.muxEvents().take(1).toList().single() as DshMuxEvent.Raw).method)
+
+        assertNull(transport.requestHeaders.first()["x-dsh-history-epoch"])
+        assertEquals(
+            listOf("epoch-a", "epoch-a", "epoch-a", "epoch-a", "epoch-a"),
+            transport.requestHeaders.drop(1).map { headers -> headers["x-dsh-history-epoch"] },
+        )
+        assertEquals(
+            listOf("epoch-a"),
+            stream.paths.zip(stream.requestHeaders)
+                .filter { (path, _) -> path.startsWith("/api/mobile/v3/events") }
+                .map { (_, headers) -> headers["x-dsh-history-epoch"] },
+        )
+    }
+
+    @Test
+    fun negotiatedV3MuxRejectsWrongGlobalBaselineEpoch() = runBlocking {
+        val transport = QueueHttpTransport(
+            listOf(
+                HttpTransportResponse(
+                    200,
+                    """{"protocolVersion":3,"capability":"mobile-session-sync-v3","capabilities":["history-epoch-v1"],"historyEpoch":"epoch-a","historyEpochMode":"epoch"}""",
+                ),
+            ),
+        )
+        val stream = RoutingSseTransport(
+            flowOf(
+                "data: {\"sessionId\":\"\",\"type\":\"control/history-baseline\",\"historyEpoch\":\"epoch-b\",\"historyEpochMode\":\"epoch\",\"body\":{\"historyEpoch\":\"epoch-b\",\"historyEpochMode\":\"epoch\",\"baselineRequired\":false}}\n\n",
+            ),
+        )
+        val error = runCatching {
+            NegotiatedDshMobileApi(DshMobileApiClient(host, transport, stream, Dispatchers.Unconfined))
+                .muxEvents()
+                .toList()
+        }.exceptionOrNull()
+
+        assertTrue(error is MobileSyncReadException)
+        assertEquals(
+            "history-epoch-mismatch",
+            ((error as MobileSyncReadException).apiError as DshApiError.Protocol).message,
+        )
     }
 
     @Test
@@ -436,16 +617,19 @@ class DshMobileApiV3Test {
     private class QueueHttpTransport(private val responses: List<HttpTransportResponse>) : HttpTransport {
         val paths = mutableListOf<String>()
         val bodies = mutableListOf<String>()
+        val requestHeaders = mutableListOf<Map<String, String>>()
         private var index = 0
 
         override suspend fun get(path: String, headers: Map<String, String>): HttpTransportResponse {
             paths += path
+            requestHeaders += headers.toMap()
             return responses[index++]
         }
 
         override suspend fun post(path: String, body: String, headers: Map<String, String>): HttpTransportResponse {
             paths += path
             bodies += body
+            requestHeaders += headers.toMap()
             return responses[index++]
         }
     }
@@ -470,6 +654,17 @@ class DshMobileApiV3Test {
         override fun open(path: String, headers: Map<String, String>): Flow<String> {
             this.path = path
             return chunks
+        }
+    }
+
+    private class RoutingSseTransport(private val v3Chunks: Flow<String>) : SseTransport {
+        val paths = mutableListOf<String>()
+        val requestHeaders = mutableListOf<Map<String, String>>()
+
+        override fun open(path: String, headers: Map<String, String>): Flow<String> {
+            paths += path
+            requestHeaders += headers.toMap()
+            return if (path.startsWith("/api/mobile/v3/events")) v3Chunks else flowOf()
         }
     }
 

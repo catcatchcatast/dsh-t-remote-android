@@ -25,6 +25,7 @@ data class DshCachedTextBody(
         .put("seq", ref.seq)
         .put("version", ref.version)
         .apply { ref.field?.let { put("field", it) } }
+        .apply { ref.historyEpoch?.let { put("historyEpoch", it) } }
         .put("chunkCount", chunkCount)
         .put("totalBytes", totalBytes)
 
@@ -33,6 +34,7 @@ data class DshCachedTextBody(
             val seq = value.requiredLong("seq")
             val version = value.requiredInt("version")
             val field = value.optionalField()
+            val historyEpoch = value.optionalHistoryEpoch()
             val chunkCount = value.requiredInt("chunkCount")
             val totalBytes = value.requiredInt("totalBytes")
             require(seq >= 0L) { "cached text sequence must not be negative" }
@@ -40,7 +42,7 @@ data class DshCachedTextBody(
             require(chunkCount > 0) { "cached text chunk count must be positive" }
             require(totalBytes >= 0) { "cached text byte count must not be negative" }
             DshCachedTextBody(
-                ref = DshDetailsRef(seq, version, field),
+                ref = DshDetailsRef(seq, version, field, historyEpoch),
                 chunkCount = chunkCount,
                 totalBytes = totalBytes,
             )
@@ -71,6 +73,13 @@ data class DshCachedTextBody(
             return (opt("field") as? String)
                 ?.takeIf { it.isNotBlank() }
                 ?: error("cached text field is invalid: field")
+        }
+
+        private fun JSONObject.optionalHistoryEpoch(): String? {
+            if (!has("historyEpoch") || isNull("historyEpoch")) return null
+            return (opt("historyEpoch") as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: error("cached text field is invalid: historyEpoch")
         }
     }
 }

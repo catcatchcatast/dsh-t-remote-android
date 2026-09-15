@@ -5,8 +5,12 @@
 package com.dsh.t.remote.dsh
 
 
+import com.dsh.t.remote.model.DSH_HISTORY_EPOCH_CAPABILITY
+import com.dsh.t.remote.model.DSH_HISTORY_EPOCH_MODE
 import com.dsh.t.remote.model.DshApiError
 import com.dsh.t.remote.model.DshApiResult
+import com.dsh.t.remote.model.DshAssistantStreamBaseline
+import com.dsh.t.remote.model.DshAssistantStreamFrame
 import com.dsh.t.remote.model.DshHistoryEntry
 import com.dsh.t.remote.model.DshResponseResult
 import com.dsh.t.remote.model.DshSessionHistory
@@ -19,6 +23,7 @@ import com.dsh.t.remote.model.HostId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -192,6 +197,68 @@ class NegotiatedDshMobileApiTest {
         Mockito.verify(delegate, Mockito.never()).sessionSyncV3Events()
         Mockito.verify(delegate, Mockito.never()).sessionSyncV3History(session, null, null)
         Mockito.verify(delegate).sessionSyncV3Description()
+    }
+
+    @Test
+    fun epochBoundV3HistoryCarriesBaselineAndMuxForwardsOnlyAssistantFrames() = runBlocking<Unit> {
+        val delegate = mockDelegate()
+        val epoch = "epoch-1"
+        Mockito.`when`(delegate.sessionSyncV3Description()).thenReturn(
+            DshApiResult.Success(
+                v3Description().copy(
+                    capabilities = listOf(DSH_HISTORY_EPOCH_CAPABILITY),
+                    historyEpoch = epoch,
+                    historyEpochMode = DSH_HISTORY_EPOCH_MODE,
+                ),
+            ),
+        )
+        val baseline = DshAssistantStreamBaseline(revision = 4)
+        Mockito.`when`(delegate.sessionSyncV3History(session, null, null, epoch)).thenReturn(
+            DshApiResult.Success(
+                DshSessionSyncV3HistoryPage(
+                    sessionId = session.sessionId,
+                    hasMore = false,
+                    events = emptyList(),
+                    historyEpoch = epoch,
+                    historyEpochMode = DSH_HISTORY_EPOCH_MODE,
+                    assistantStream = baseline,
+                ),
+            ),
+        )
+        Mockito.`when`(delegate.muxEvents()).thenReturn(
+            flowOf(
+                DshMuxEvent.AssistantStream(
+                    rpcId = "live-1",
+                    sessionId = session.sessionId,
+                    historyEpoch = epoch,
+                    frame = DshAssistantStreamFrame.Baseline(baseline),
+                ),
+                DshMuxEvent.Raw("ignored", "session/event", "{}", "{}"),
+            ),
+        )
+        Mockito.`when`(delegate.sessionSyncV3Events(expectedHistoryEpoch = epoch)).thenReturn(
+            flowOf(
+                DshSessionSyncV3Event(
+                    sessionId = session.sessionId,
+                    type = "control/history-baseline",
+                    bodyJson = JSONObject()
+                        .put("historyEpoch", epoch)
+                        .put("historyEpochMode", DSH_HISTORY_EPOCH_MODE)
+                        .put("baselineRequired", false)
+                        .toString(),
+                    historyEpoch = epoch,
+                    historyEpochMode = DSH_HISTORY_EPOCH_MODE,
+                ),
+            ),
+        )
+
+        val api = negotiated(delegate)
+        val history = api.history(session) as DshApiResult.Success
+        val events = api.muxEvents().toList()
+
+        assertEquals(baseline, history.value.assistantStream)
+        assertEquals(1, events.size)
+        assertTrue(events.single() is DshMuxEvent.AssistantStream)
     }
 
     @Test
@@ -411,6 +478,7 @@ class NegotiatedDshMobileApiTest {
 
     private fun mockDelegate(): DshMobileApi = Mockito.mock(DshMobileApi::class.java).also { delegate ->
         Mockito.`when`(delegate.hostId).thenReturn(host)
+        Mockito.`when`(delegate.muxEvents()).thenReturn(emptyFlow())
     }
 
     private fun negotiated(delegate: DshMobileApi): NegotiatedDshMobileApi = NegotiatedDshMobileApi(delegate) { event ->

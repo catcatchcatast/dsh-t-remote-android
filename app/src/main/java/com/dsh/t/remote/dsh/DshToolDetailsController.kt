@@ -70,6 +70,7 @@ private data class DshToolDetailsCacheEntry(
     val seq: Long,
     val version: Int,
     val field: String?,
+    val historyEpoch: String?,
     val offset: Int?,
     val kind: String,
     val reference: String,
@@ -80,14 +81,14 @@ private data class DshToolDetailsCacheEntry(
     val nextOffset: Int? = null,
     val totalBytes: Int? = null,
 ) {
-    fun identity(): String = listOf(hostId, sessionId, seq, version, field.orEmpty(), offset ?: -1, kind).joinToString("\u0000")
+    fun identity(): String = listOf(hostId, sessionId, seq, version, field.orEmpty(), historyEpoch.orEmpty(), offset ?: -1, kind).joinToString("\u0000")
 
     fun matches(key: DshToolDetailsKey, requestedOffset: Int? = offset, requestedKind: String = kind): Boolean = hostId == key.session.hostId.value && sessionId == key.session.sessionId && seq == key.ref.seq &&
-        version == key.ref.version && field == key.ref.field && kind == requestedKind &&
+        version == key.ref.version && field == key.ref.field && historyEpoch == key.ref.historyEpoch && kind == requestedKind &&
         (offset == requestedOffset || (requestedOffset == 0 && offset == null && kind == "tool-detail"))
 
     fun belongsTo(key: DshToolDetailsKey): Boolean = hostId == key.session.hostId.value && sessionId == key.session.sessionId && seq == key.ref.seq &&
-        version == key.ref.version && field == key.ref.field
+        version == key.ref.version && field == key.ref.field && historyEpoch == key.ref.historyEpoch
 
     fun toJson(): org.json.JSONObject = org.json.JSONObject()
         .put("hostId", hostId)
@@ -95,6 +96,7 @@ private data class DshToolDetailsCacheEntry(
         .put("seq", seq)
         .put("version", version)
         .put("field", field ?: org.json.JSONObject.NULL)
+        .put("historyEpoch", historyEpoch ?: org.json.JSONObject.NULL)
         .put("offset", offset ?: org.json.JSONObject.NULL)
         .put("kind", kind)
         .put("reference", reference)
@@ -114,6 +116,13 @@ private data class DshToolDetailsCacheEntry(
             val seq = value.optLong("seq", Long.MIN_VALUE).takeIf { it >= 0L } ?: return null
             val version = value.optInt("version", Int.MIN_VALUE).takeIf { it >= 0 } ?: return null
             val field = value.optString("field").takeIf { it.isNotBlank() }
+            val historyEpoch = when {
+                !value.has("historyEpoch") || value.isNull("historyEpoch") -> null
+
+                else -> (value.opt("historyEpoch") as? String)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return null
+            }
             val offset = when (val raw = value.opt("offset")) {
                 null, org.json.JSONObject.NULL -> null
                 is Number -> raw.toInt().takeIf { raw.toDouble() == it.toDouble() && it >= 0 }
@@ -149,6 +158,7 @@ private data class DshToolDetailsCacheEntry(
                 seq = seq,
                 version = version,
                 field = field,
+                historyEpoch = historyEpoch,
                 offset = offset,
                 kind = kind,
                 reference = reference,
@@ -237,6 +247,7 @@ private class DshToolDetailsCacheIndex(
             seq = key.ref.seq,
             version = key.ref.version,
             field = key.ref.field,
+            historyEpoch = key.ref.historyEpoch,
             offset = offset,
             kind = kind,
             reference = reference,
@@ -252,6 +263,7 @@ private class DshToolDetailsCacheIndex(
             seq = key.ref.seq,
             version = key.ref.version,
             field = key.ref.field,
+            historyEpoch = key.ref.historyEpoch,
             offset = offset,
             kind = kind,
             reference = reference,
@@ -929,7 +941,7 @@ class DshToolDetailsCache(
             .map { entry ->
                 DshToolDetailsKey(
                     session = DshSessionRef(HostId(entry.hostId), entry.sessionId),
-                    ref = DshDetailsRef(entry.seq, entry.version, entry.field),
+                    ref = DshDetailsRef(entry.seq, entry.version, entry.field, entry.historyEpoch),
                 )
             }
             .distinct()
@@ -976,7 +988,7 @@ class DshToolDetailsCache(
 
     private fun keyFor(entry: DshToolDetailsCacheEntry): DshToolDetailsKey = DshToolDetailsKey(
         session = DshSessionRef(HostId(entry.hostId), entry.sessionId),
-        ref = DshDetailsRef(entry.seq, entry.version, entry.field),
+        ref = DshDetailsRef(entry.seq, entry.version, entry.field, entry.historyEpoch),
     )
 
     private fun cleanupEvicted(evicted: List<DshToolDetailsCacheEntry>) {
@@ -985,7 +997,7 @@ class DshToolDetailsCache(
                 removePageFromManifest(
                     DshToolDetailsKey(
                         session = DshSessionRef(com.dsh.t.remote.model.HostId(entry.hostId), entry.sessionId),
-                        ref = DshDetailsRef(entry.seq, entry.version, entry.field),
+                        ref = DshDetailsRef(entry.seq, entry.version, entry.field, entry.historyEpoch),
                     ),
                     entry.offset,
                 )
@@ -1041,7 +1053,8 @@ class DshToolDetailsCache(
             append(key.session.sessionId).append('\u0000')
             append(key.ref.seq).append('\u0000')
             append(key.ref.version).append('\u0000')
-            append(key.ref.field.orEmpty()).append('\u0000')
+            append(key.ref.field.orEmpty())
+            key.ref.historyEpoch?.let { append('\u0000').append(it) }
             offset?.let { append(it) }
         }
         return digest.digest(material.toByteArray(Charsets.UTF_8)).toHex()

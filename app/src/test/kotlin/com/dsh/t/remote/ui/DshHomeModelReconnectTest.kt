@@ -7,6 +7,7 @@
 
 package com.dsh.t.remote.ui
 
+
 import androidx.lifecycle.ViewModelStore
 import com.dsh.t.remote.connection.HostConnectionPhase
 import com.dsh.t.remote.data.DshHistoryCacheWrite
@@ -31,6 +32,7 @@ import com.dsh.t.remote.model.HostId
 import com.dsh.t.remote.notification.DshNotificationRouter
 import com.dsh.t.remote.runtime.AppliedSessionUpdate
 import com.dsh.t.remote.runtime.HostRuntimeRegistry
+import com.dsh.t.remote.runtime.NativeAssistantStreamEvent
 import com.dsh.t.remote.runtime.NativeHostRuntimeSnapshot
 import com.dsh.t.remote.runtime.NativeRuntimeSnapshot
 import com.dsh.t.remote.runtime.NativeSessionEvent
@@ -94,7 +96,7 @@ class DshHomeModelReconnectTest {
         val runtimeFlow = MutableStateFlow(NativeRuntimeSnapshot())
         val cache = Mockito.mock(DshSessionCacheRepository::class.java)
         Mockito.`when`(cache.toolDetailsCache()).thenReturn(Mockito.mock(DshToolDetailsCache::class.java))
-        Mockito.doReturn(true).`when`(cache).savePagedHistory(any())
+        Mockito.doReturn(true).`when`(cache).savePagedHistory(any(), Mockito.nullable(String::class.java))
         Mockito.`when`(cache.getDraft(currentHost.value, selected.sessionId)).thenReturn(null)
         Mockito.`when`(cache.observeFileUploads(currentHost.value, selected.sessionId)).thenReturn(emptyFlow())
 
@@ -122,6 +124,7 @@ class DshHomeModelReconnectTest {
         val runtimes = Mockito.mock(HostRuntimeRegistry::class.java)
         Mockito.`when`(runtimes.snapshot).thenReturn(runtimeFlow)
         Mockito.`when`(runtimes.sessionEvents).thenReturn(MutableSharedFlow<NativeSessionEvent>())
+        Mockito.`when`(runtimes.assistantStreamEvents).thenReturn(MutableSharedFlow<NativeAssistantStreamEvent>())
         Mockito.`when`(runtimes.sessionWatermarks).thenReturn(MutableSharedFlow<NativeSessionWatermark>())
         Mockito.`when`(runtimes.history(selected, null)).thenReturn(
             DshApiResult.Success(com.dsh.t.remote.model.DshSessionHistory(emptyList(), false, null)),

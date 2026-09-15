@@ -321,8 +321,8 @@ class LoopbackDshTransport(
         private const val MAX_FILE_TRANSFER_RESPONSE_BYTES = 4L * 1024 * 1024 + 16 * 1024
         private const val MAX_RESPONSE_BYTES = 16 * 1024 * 1024
         private const val SSE_CHUNK_CHARS = 4_096
-        private val HTTP_ALLOWED_HEADERS = setOf("content-type", "accept")
-        private val SSE_ALLOWED_HEADERS = setOf("accept", "last-event-id")
+        private val HTTP_ALLOWED_HEADERS = setOf("content-type", "accept", "x-dsh-history-epoch")
+        private val SSE_ALLOWED_HEADERS = setOf("accept", "last-event-id", "x-dsh-history-epoch")
         private val FILE_TRANSFER_METHODS = setOf("GET", "POST", "PATCH", "DELETE")
         private val FILE_TRANSFER_ALLOWED_HEADERS = setOf(
             "content-type",

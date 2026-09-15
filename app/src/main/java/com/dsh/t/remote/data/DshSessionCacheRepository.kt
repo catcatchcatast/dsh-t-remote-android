@@ -1,25 +1,354 @@
 package com.dsh.t.remote.data
 
+
 import android.content.Context
 import androidx.room.withTransaction
 import com.dsh.t.remote.filetransfer.AttachmentHandling
+import com.dsh.t.remote.model.DshHistoryEntry
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.connectbot.data.ConnectBotDatabase
+import org.connectbot.di.CoroutineDispatchers
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
 internal const val RECOVERY_HISTORY_PAGE_PREFIX = "recovery:"
 private val RECOVERY_PAGE_KEY = Regex("recovery:(latest|-?\\d+):next:(-?\\d+)")
+
+/** Bounded outcomes expose only recovery-path timing, never durable epoch values. */
+internal enum class HistoryEpochRecoveryGateOutcome(val diagnosticReasonCode: String) {
+    CACHED_VERIFIED("cached_verified"),
+    FRESH_VERIFIED("fresh_verified"),
+    RECOVERED("recovered"),
+    RECOVERY_UNVERIFIED("recovery_unverified"),
+}
+
+/** Safe first-frame timing handoff; fields deliberately exclude cache bodies, paths, and epochs. */
+internal enum class HistoryPreviewReadPhase(val diagnosticPhase: String) {
+    EPOCH_GATE("preview_epoch_gate"),
+    OWNER_LOCK("preview_owner_lock"),
+    OWNER_LOCK_HOLDER("preview_owner_lock_holder"),
+    AUTHORITY("preview_authority"),
+}
+
+internal data class HistoryPreviewReadMetric(
+    val phase: HistoryPreviewReadPhase,
+    val durationMs: Long,
+    val reasonCode: String? = null,
+)
+
+/** Bounded, anonymous classification of work holding a history-owner stripe. */
+internal enum class HistoryPageLockOperation(val diagnosticReasonCode: String) {
+    HISTORY_READ("history_read"),
+    REMOTE_WRITE("remote_write"),
+    LOCAL_PREPARATION("local_prepare"),
+}
+
+internal enum class HistoryPageLockOwnerRelation(val diagnosticReasonCode: String) {
+    SAME_OWNER("same_owner"),
+    OTHER_OWNER("other_owner"),
+}
+
+/**
+ * Observes only the holder categories that overlap a traced first-frame preview wait. The
+ * in-memory owner tuple never leaves this class; exported metrics contain only bounded enums,
+ * an owner stripe timing contribution, and a same/other-owner relation.
+ */
+internal class HistoryPageLockDiagnostics(
+    private val stripeCount: Int,
+    private val minimumPreviewWaitMillis: Long = HISTORY_PREVIEW_OWNER_LOCK_TRACE_THRESHOLD_MILLIS,
+    private val nowNanos: () -> Long = System::nanoTime,
+) {
+    internal data class Owner(
+        val hostId: String,
+        val sessionId: String,
+    )
+
+    internal data class LockDomain(
+        val hostId: String,
+        val stripe: Int,
+    )
+
+    internal data class Holder(
+        val owner: Owner,
+        val operation: HistoryPageLockOperation,
+        val acquiredAtNanos: Long,
+    )
+
+    internal data class ContributionKey(
+        val operation: HistoryPageLockOperation,
+        val relation: HistoryPageLockOwnerRelation,
+    )
+
+    internal class LockToken internal constructor(
+        internal val domain: LockDomain,
+        internal val holder: Holder,
+    )
+
+    internal class PreviewWaiter internal constructor(
+        internal val domain: LockDomain,
+        internal val owner: Owner,
+        internal val startedAtNanos: Long,
+        internal val contributions: LinkedHashMap<ContributionKey, Long> = linkedMapOf(),
+    )
+
+    private val monitor = Any()
+    private val holders = mutableMapOf<LockDomain, Holder>()
+    private val previewWaiters = mutableMapOf<LockDomain, MutableList<PreviewWaiter>>()
+
+    init {
+        require(stripeCount > 0) { "history lock stripe count must be positive" }
+        require(minimumPreviewWaitMillis >= 0L) { "preview wait threshold must not be negative" }
+    }
+
+    /** Starts a bounded trace only for the user-visible first-frame preview path. */
+    internal fun beginPreviewWait(stripe: Int, hostId: String, sessionId: String): PreviewWaiter? = synchronized(monitor) {
+        requireStripe(stripe)
+        val domain = LockDomain(hostId, stripe)
+        val waiters = previewWaiters.getOrPut(domain) { mutableListOf() }
+        if (waiters.size >= HISTORY_PREVIEW_OWNER_LOCK_TRACE_MAX_WAITERS) return@synchronized null
+        PreviewWaiter(domain, Owner(hostId, sessionId), nowNanos()).also(waiters::add)
+    }
+
+    /** Marks an already-acquired stripe; it has no logging side effect on its own. */
+    internal fun acquired(
+        stripe: Int,
+        hostId: String,
+        sessionId: String,
+        operation: HistoryPageLockOperation,
+    ): LockToken = synchronized(monitor) {
+        requireStripe(stripe)
+        val domain = LockDomain(hostId, stripe)
+        LockToken(domain, Holder(Owner(hostId, sessionId), operation, nowNanos())).also { token ->
+            holders[domain] = token.holder
+        }
+    }
+
+    /** Records a holder's blocking contribution only while a traced preview is waiting. */
+    internal fun released(token: LockToken) {
+        synchronized(monitor) {
+            val holder = token.holder
+            if (holders[token.domain] !== holder) return
+            val releasedAtNanos = nowNanos()
+            previewWaiters[token.domain].orEmpty().forEach { waiter ->
+                val overlapStartedAt = maxOf(waiter.startedAtNanos, holder.acquiredAtNanos)
+                val blockedNanos = (releasedAtNanos - overlapStartedAt).coerceAtLeast(0L)
+                if (blockedNanos <= 0L) return@forEach
+                val relation = if (waiter.owner == holder.owner) {
+                    HistoryPageLockOwnerRelation.SAME_OWNER
+                } else {
+                    HistoryPageLockOwnerRelation.OTHER_OWNER
+                }
+                val key = ContributionKey(holder.operation, relation)
+                waiter.contributions[key] = (waiter.contributions[key] ?: 0L) + blockedNanos
+            }
+            holders.remove(token.domain)
+        }
+    }
+
+    /** Completes one preview trace after it acquired the stripe; metrics remain bounded to six. */
+    internal fun finishPreviewWait(waiter: PreviewWaiter): List<HistoryPreviewReadMetric> = synchronized(monitor) {
+        val waiters = previewWaiters[waiter.domain] ?: return@synchronized emptyList()
+        waiters.remove(waiter)
+        if (waiters.isEmpty()) previewWaiters.remove(waiter.domain, waiters)
+        val waitedNanos = (nowNanos() - waiter.startedAtNanos).coerceAtLeast(0L)
+        if (nanosToMillis(waitedNanos) < minimumPreviewWaitMillis) return@synchronized emptyList()
+        waiter.contributions
+            .asSequence()
+            .map { (key, blockedNanos) ->
+                HistoryPreviewReadMetric(
+                    phase = HistoryPreviewReadPhase.OWNER_LOCK_HOLDER,
+                    durationMs = nanosToMillis(blockedNanos),
+                    reasonCode = "holder_${key.operation.diagnosticReasonCode}_${key.relation.diagnosticReasonCode}",
+                )
+            }
+            .filter { it.durationMs > 0L }
+            .sortedByDescending(HistoryPreviewReadMetric::durationMs)
+            .toList()
+            .ifEmpty {
+                listOf(
+                    HistoryPreviewReadMetric(
+                        phase = HistoryPreviewReadPhase.OWNER_LOCK_HOLDER,
+                        durationMs = nanosToMillis(waitedNanos),
+                        reasonCode = "holder_unattributed",
+                    ),
+                )
+            }
+    }
+
+    /** Cancellation while awaiting the mutex must not retain an owner tuple in diagnostic state. */
+    internal fun cancelPreviewWait(waiter: PreviewWaiter) {
+        synchronized(monitor) {
+            previewWaiters[waiter.domain]?.let { waiters ->
+                waiters.remove(waiter)
+                if (waiters.isEmpty()) previewWaiters.remove(waiter.domain, waiters)
+            }
+        }
+    }
+
+    private fun requireStripe(stripe: Int) {
+        require(stripe in 0 until stripeCount) { "history lock stripe is out of range" }
+    }
+
+    private fun nanosToMillis(value: Long): Long = (value / NANOS_PER_MILLISECOND).coerceAtLeast(0L)
+}
+
+private const val NANOS_PER_MILLISECOND = 1_000_000L
+private const val HISTORY_PREVIEW_OWNER_LOCK_TRACE_THRESHOLD_MILLIS = 100L
+private const val HISTORY_PREVIEW_OWNER_LOCK_TRACE_MAX_WAITERS = 2
+
+internal data class HistoryToolReferenceCounts(val tools: Int, val references: Int, val incomplete: Boolean)
+
+/** Counts only structure in already-loaded events; never exports content or loads another page. */
+internal fun historyToolReferenceCounts(entries: List<DshHistoryEntry>): HistoryToolReferenceCounts {
+    var tools = 0
+    var references = 0
+    var remainingNodes = 4096
+    var incomplete = false
+    fun visit(value: Any?, inTool: Boolean, depth: Int) {
+        if (value !is JSONObject && value !is JSONArray) return
+        if (depth > 16 || remainingNodes-- <= 0) {
+            incomplete = true
+            return
+        }
+        when (value) {
+            is JSONObject -> {
+                val type = value.optString("type").replace('/', '-').replace('.', '-')
+                val isTool = type.startsWith("tool-")
+                if (isTool) tools++
+                val keys = value.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val child = value.opt(key)
+                    if ((inTool || isTool) && key == "detailRef" && child is JSONObject) references++
+                    visit(child, inTool || isTool, depth + 1)
+                }
+            }
+
+            is JSONArray -> for (index in 0 until value.length()) visit(value.opt(index), inTool, depth + 1)
+        }
+    }
+    entries.take(256).forEach { entry ->
+        if (entry.eventJson.length > 64 * 1024) {
+            incomplete = true
+        } else {
+            val event = runCatching { JSONObject(entry.eventJson) }.getOrNull()
+            if (event == null) incomplete = true else visit(event, false, 0)
+        }
+    }
+    return HistoryToolReferenceCounts(tools, references, incomplete || entries.size > 256)
+}
+
+/**
+ * Records the recovery generation that was checked while the complete history lock set was held.
+ * A verified host can then bypass another host's recovery work, while any local epoch mutation
+ * atomically invalidates that verification before it changes durable authority.
+ */
+internal class HistoryEpochRecoveryGate {
+    private val recoveryMutex = Mutex()
+    private val generations = ConcurrentHashMap<String, AtomicLong>()
+    private val recoveredGenerations = ConcurrentHashMap<String, Long>()
+
+    suspend fun ensure(hostId: String, recover: suspend () -> Boolean): HistoryEpochRecoveryGateOutcome = ensureInternal(hostId, { true }, recover, permitFreshVerification = false)
+
+    suspend fun ensure(
+        hostId: String,
+        isStillRecovered: suspend () -> Boolean,
+        recover: suspend () -> Boolean,
+    ): HistoryEpochRecoveryGateOutcome = ensureInternal(hostId, isStillRecovered, recover, permitFreshVerification = true)
+
+    private suspend fun ensureInternal(
+        hostId: String,
+        isStillRecovered: suspend () -> Boolean,
+        recover: suspend () -> Boolean,
+        permitFreshVerification: Boolean,
+    ): HistoryEpochRecoveryGateOutcome {
+        val observedGeneration = generation(hostId)
+        if (isRecoveredAndCurrent(hostId, observedGeneration, isStillRecovered)) {
+            return HistoryEpochRecoveryGateOutcome.CACHED_VERIFIED
+        }
+        if (
+            permitFreshVerification &&
+            registerFreshVerifiedGeneration(hostId, observedGeneration, isStillRecovered)
+        ) {
+            return HistoryEpochRecoveryGateOutcome.FRESH_VERIFIED
+        }
+        return recoveryMutex.withLock {
+            val lockedGeneration = generation(hostId)
+            if (isRecoveredAndCurrent(hostId, lockedGeneration, isStillRecovered)) {
+                return@withLock HistoryEpochRecoveryGateOutcome.CACHED_VERIFIED
+            }
+            if (recover() && generation(hostId) == lockedGeneration) {
+                recoveredGenerations[hostId] = lockedGeneration
+                HistoryEpochRecoveryGateOutcome.RECOVERED
+            } else {
+                HistoryEpochRecoveryGateOutcome.RECOVERY_UNVERIFIED
+            }
+        }
+    }
+
+    /**
+     * A new process has no in-memory recovery entry yet. The explicit verifier is a complete
+     * durable-authority probe, so a healthy host need not wait behind another host's repair.
+     * The generation checks bracket publication: an invalidation during verification cannot
+     * install an old healthy observation after the mutation began.
+     */
+    private suspend fun registerFreshVerifiedGeneration(
+        hostId: String,
+        observedGeneration: Long,
+        isStillRecovered: suspend () -> Boolean,
+    ): Boolean {
+        if (recoveredGenerations.containsKey(hostId) || !isStillRecovered()) return false
+        if (generation(hostId) != observedGeneration) return false
+        recoveredGenerations[hostId] = observedGeneration
+        if (generation(hostId) == observedGeneration) return true
+        recoveredGenerations.remove(hostId, observedGeneration)
+        return false
+    }
+
+    /** Safe while history page locks are held: it never waits for [recoveryMutex]. */
+    fun invalidate(hostId: String) {
+        generations.computeIfAbsent(hostId) { AtomicLong() }.incrementAndGet()
+        recoveredGenerations.remove(hostId)
+    }
+
+    private suspend fun isRecoveredAndCurrent(
+        hostId: String,
+        generation: Long,
+        isStillRecovered: suspend () -> Boolean,
+    ): Boolean {
+        if (recoveredGenerations[hostId] != generation) return false
+        return try {
+            if (isStillRecovered()) {
+                true
+            } else {
+                recoveredGenerations.remove(hostId, generation)
+                false
+            }
+        } catch (error: Throwable) {
+            // A failed durable-authority probe must not preserve the previous in-memory grant.
+            // The next call will recover again rather than trusting an unverifiable generation.
+            recoveredGenerations.remove(hostId, generation)
+            throw error
+        }
+    }
+
+    private fun generation(hostId: String): Long = generations.computeIfAbsent(hostId) { AtomicLong() }.get()
+}
 
 
 /** A page payload and its Room-only index captured under the history write lock. */
@@ -57,15 +386,86 @@ class DshSessionCacheRepository private constructor(
     private val database: ConnectBotDatabase,
     private val blobStore: DshEncryptedBlobStore,
     @Suppress("UNUSED_PARAMETER") private val constructorMarker: Boolean,
+    private val ioDispatcher: CoroutineDispatcher,
 ) : DshHistoryRepairStore {
-    // A fixed stripe set serializes one history owner without retaining an unbounded mutex map.
-    // Every row/ref read and mutation for the same (host, session) uses this boundary, so an old
-    // encrypted blob cannot be reclaimed while a reader is still decrypting it.
-    private val historyPageLocks = Array(HISTORY_PAGE_LOCK_STRIPES) { Mutex() }
+    // Each host owns a permanent stripe domain. Equal session ids on different hosts never
+    // contend, while an epoch transition can still exclusively freeze every owner for its host.
+    private val historyPageLockDomains = HistoryPageLockDomains(HISTORY_PAGE_LOCK_STRIPES)
+    private val historyPageLockDiagnostics = HistoryPageLockDiagnostics(HISTORY_PAGE_LOCK_STRIPES)
+
+    /** Serializes only unverified crash-journal recovery before any owner stripe is exposed. */
+    private val historyEpochRecoveryGate = HistoryEpochRecoveryGate()
+    private val historyEpochMetadataDecoderOwner = Any()
+
+    /** Set only while a migrated Room marker exists but its encrypted manifest cannot be read. */
+    private val historyEpochFailClosedEpochs = ConcurrentHashMap<String, String>()
 
     // Named previews use the same encrypted namespace but an independent store monitor. Their
     // names cannot collide with immutable UUID history references.
     private val previewBlobStore = blobStore.independentHandle()
+
+    /**
+     * Encrypted authority for a host's history namespace. Room is a reconstructible mirror:
+     * [pending] retains the complete old index until the active pointer is durably replaced.
+     */
+    private data class HistoryEpochMetadata(
+        val activeEpoch: String = LEGACY_HISTORY_EPOCH,
+        val fallback: HistoryEpochFallback? = null,
+        val pending: HistoryEpochPending? = null,
+    )
+
+    /** The only epoch/fallback pair an interrupted or damaged metadata read may expose. */
+    private data class HistoryEpochReadAuthority(
+        val activeEpoch: String,
+        val fallback: HistoryEpochFallback?,
+    )
+
+    /** A real, read-only prior body index. It is never used to resume a new epoch cursor. */
+    private data class HistoryEpochFallback(
+        val epoch: String,
+        /** Old real-body index only; sync state must never survive as a fallback cursor. */
+        val pages: List<HistoryEpochPageSet>,
+    )
+
+    private data class HistoryEpochIndex(
+        val pages: List<HistoryEpochPageSet> = emptyList(),
+        val syncStates: List<DshSessionSyncStateEntity> = emptyList(),
+    )
+
+    private data class HistoryEpochPageSet(
+        val sessionId: String,
+        val pages: List<DshHistoryPageEntity>,
+        val historyEpoch: String? = null,
+    )
+
+    private enum class HistoryEpochPendingPhase {
+        READY,
+        APPLYING,
+    }
+
+    private data class HistoryEpochPending(
+        val epoch: String,
+        val token: String,
+        /** Complete active index captured before any Room epoch replacement starts. */
+        val previous: HistoryEpochIndex? = null,
+        val sessions: List<HistoryEpochStagedSession> = emptyList(),
+        val ready: Boolean = false,
+        val phase: HistoryEpochPendingPhase = HistoryEpochPendingPhase.READY,
+    )
+
+    private data class HistoryEpochStagedSession(
+        val sessionId: String,
+        val pages: List<DshHistoryPageEntity>,
+        val syncState: DshSessionSyncStateEntity,
+        /** Digest of every source field that can affect the published body, projection, or cursor. */
+        val sourceIdentity: String? = null,
+    )
+
+    private sealed interface HistoryEpochMetadataRead {
+        data class Value(val metadata: HistoryEpochMetadata) : HistoryEpochMetadataRead
+        data object Missing : HistoryEpochMetadataRead
+        data object Invalid : HistoryEpochMetadataRead
+    }
 
     private data class SourceHistoryPage(
         val row: DshHistoryPageEntity,
@@ -102,6 +502,7 @@ class DshSessionCacheRepository private constructor(
     constructor(
         @ApplicationContext context: Context,
         database: ConnectBotDatabase,
+        dispatchers: CoroutineDispatchers,
     ) : this(
         database = database,
         blobStore = DshEncryptedBlobStore(
@@ -109,32 +510,358 @@ class DshSessionCacheRepository private constructor(
             codec = AndroidDshSensitiveBlobCodec(context),
         ),
         constructorMarker = true,
+        ioDispatcher = dispatchers.io,
     )
 
     /** JVM/test seam with an injected encrypted store. */
-    constructor(database: ConnectBotDatabase, blobStore: DshEncryptedBlobStore) : this(database, blobStore, true)
+    constructor(
+        database: ConnectBotDatabase,
+        blobStore: DshEncryptedBlobStore,
+    ) : this(database, blobStore, true, Dispatchers.IO)
+
+    /** JVM/test seam with an injected encrypted store and persistence dispatcher. */
+    constructor(
+        database: ConnectBotDatabase,
+        blobStore: DshEncryptedBlobStore,
+        ioDispatcher: CoroutineDispatcher,
+    ) : this(database, blobStore, true, ioDispatcher)
 
     private suspend fun <T> withHistoryPageLock(
         hostId: String,
         sessionId: String,
+        onPreviewReadStage: ((HistoryPreviewReadMetric) -> Unit)? = null,
         block: suspend () -> T,
-    ): T = historyPageLocks[historyPageLockIndex(hostId, sessionId)].withLock { block() }
-
-    private fun historyPageLockIndex(hostId: String, sessionId: String): Int = ((hostId.hashCode() * 31) xor sessionId.hashCode()).and(Int.MAX_VALUE) % HISTORY_PAGE_LOCK_STRIPES
-
-    private suspend fun <T> withAllHistoryPageLocks(block: suspend () -> T): T = withHistoryPageLocksFrom(0, block)
-
-    private suspend fun <T> withHistoryPageLocksFrom(index: Int, block: suspend () -> T): T = if (index == historyPageLocks.size) {
-        block()
-    } else {
-        historyPageLocks[index].withLock { withHistoryPageLocksFrom(index + 1, block) }
+    ): T {
+        val recoveryStartedAt = onPreviewReadStage?.let { System.nanoTime() }
+        val recoveryOutcome = ensureHistoryEpochJournalRecovered(hostId)
+        recoveryStartedAt?.let { startedAt ->
+            recordPreviewReadStage(
+                onPreviewReadStage,
+                HistoryPreviewReadPhase.EPOCH_GATE,
+                startedAt,
+                recoveryOutcome.diagnosticReasonCode,
+            )
+        }
+        val ownerLockStartedAt = onPreviewReadStage?.let { System.nanoTime() }
+        val stripe = historyPageLockDomains.ownerStripe(sessionId)
+        val waiter = onPreviewReadStage?.let {
+            historyPageLockDiagnostics.beginPreviewWait(stripe, hostId, sessionId)
+        }
+        return try {
+            historyPageLockDomains.withOwnerLock(hostId, sessionId) {
+                ownerLockStartedAt?.let { startedAt ->
+                    recordPreviewReadStage(onPreviewReadStage, HistoryPreviewReadPhase.OWNER_LOCK, startedAt)
+                }
+                waiter?.let { pending ->
+                    historyPageLockDiagnostics.finishPreviewWait(pending).forEach { metric ->
+                        onPreviewReadStage?.invoke(metric)
+                    }
+                }
+                val token = historyPageLockDiagnostics.acquired(stripe, hostId, sessionId, HistoryPageLockOperation.HISTORY_READ)
+                try {
+                    block()
+                } finally {
+                    historyPageLockDiagnostics.released(token)
+                }
+            }
+        } finally {
+            waiter?.let(historyPageLockDiagnostics::cancelPreviewWait)
+        }
     }
+
+    private fun recordPreviewReadStage(
+        onPreviewReadStage: ((HistoryPreviewReadMetric) -> Unit)?,
+        phase: HistoryPreviewReadPhase,
+        startedAt: Long,
+        reasonCode: String? = null,
+    ) {
+        onPreviewReadStage?.invoke(
+            HistoryPreviewReadMetric(
+                phase = phase,
+                durationMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(0L),
+                reasonCode = reasonCode,
+            ),
+        )
+    }
+
+    /**
+     * Admits a remote-derived write only while its request epoch is still active. A null lease is
+     * accepted only for the legacy namespace so migrated callers cannot silently bypass fencing.
+     */
+    private suspend fun <T> withHistoryPageWriteLock(
+        hostId: String,
+        sessionId: String,
+        expectedHistoryEpoch: String?,
+        rejected: T,
+        block: suspend () -> T,
+    ): T {
+        ensureHistoryEpochJournalRecovered(hostId)
+        val stripe = historyPageLockDomains.ownerStripe(sessionId)
+        return historyPageLockDomains.withOwnerLock(hostId, sessionId) {
+            val token = historyPageLockDiagnostics.acquired(stripe, hostId, sessionId, HistoryPageLockOperation.REMOTE_WRITE)
+            try {
+                if (!historyEpochWriteAllowedLocked(hostId, expectedHistoryEpoch)) rejected else block()
+            } finally {
+                historyPageLockDiagnostics.released(token)
+            }
+        }
+    }
+
+    /** Local-only canonicalization has no remote response to stale, but still cannot cross READY. */
+    private suspend fun <T> withLocalHistoryPageWriteLock(
+        hostId: String,
+        sessionId: String,
+        rejected: T,
+        block: suspend () -> T,
+    ): T {
+        ensureHistoryEpochJournalRecovered(hostId)
+        val stripe = historyPageLockDomains.ownerStripe(sessionId)
+        return historyPageLockDomains.withOwnerLock(hostId, sessionId) {
+            val token = historyPageLockDiagnostics.acquired(stripe, hostId, sessionId, HistoryPageLockOperation.LOCAL_PREPARATION)
+            try {
+                if (currentWritableHistoryEpochLocked(hostId) == null) rejected else block()
+            } finally {
+                historyPageLockDiagnostics.released(token)
+            }
+        }
+    }
+
+    private suspend fun historyEpochWriteAllowedLocked(hostId: String, expectedHistoryEpoch: String?): Boolean {
+        val active = currentWritableHistoryEpochLocked(hostId) ?: return false
+        return expectedHistoryEpoch?.let { it == active } ?: (active == LEGACY_HISTORY_EPOCH)
+    }
+
+    private suspend fun currentWritableHistoryEpochLocked(hostId: String): String? {
+        if (historyEpochFailClosedEpochs.containsKey(hostId)) return null
+        val marker = database.dshSessionSyncStateDao().get(hostId, HISTORY_EPOCH_MARKER_SESSION_ID)
+        val markerEpoch = marker?.takeIf(::isHistoryEpochMarker)?.snapshotId
+        return when (val read = readHistoryEpochMetadataStatus(hostId)) {
+            is HistoryEpochMetadataRead.Value -> {
+                val metadata = read.metadata
+                val markerMatches = if (metadata.activeEpoch == LEGACY_HISTORY_EPOCH) {
+                    marker == null
+                } else {
+                    markerEpoch == metadata.activeEpoch
+                }
+                if (metadata.pending == null && markerMatches) {
+                    metadata.activeEpoch
+                } else {
+                    val readOnlyEpoch = markerEpoch ?: metadata.activeEpoch.takeUnless { it == LEGACY_HISTORY_EPOCH }
+                    if (readOnlyEpoch != null) historyEpochFailClosedEpochs[hostId] = readOnlyEpoch
+                    null
+                }
+            }
+
+            HistoryEpochMetadataRead.Missing -> when {
+                marker == null -> LEGACY_HISTORY_EPOCH
+
+                markerEpoch != null -> {
+                    adoptUnreadableHistoryEpochMarkerLocked(hostId, requireNotNull(marker))
+                    null
+                }
+
+                else -> null
+            }
+
+            HistoryEpochMetadataRead.Invalid -> {
+                if (markerEpoch != null) {
+                    adoptUnreadableHistoryEpochMarkerLocked(hostId, requireNotNull(marker))
+                }
+                null
+            }
+        }
+    }
+
+    private suspend fun <T> withAllHistoryPageLocks(hostId: String, block: suspend () -> T): T = historyPageLockDomains.withHostExclusive(hostId, block)
+
+    private suspend fun <T> withHistoryPageLocksForHosts(hostIds: Collection<String>, block: suspend () -> T): T = historyPageLockDomains.withHostsExclusive(hostIds, block)
 
     fun toolDetailsCache(): com.dsh.t.remote.dsh.DshToolDetailsCache = com.dsh.t.remote.dsh.DshToolDetailsCache(blobStore)
 
     private val sharedTextBodyStore: DshTextBodyStore by lazy { DshTextBodyStore(blobStore) }
 
     fun textBodyStore(): DshTextBodyStore = sharedTextBodyStore
+
+    /** Returns the active history namespace after repairing an interrupted pointer replacement. */
+    suspend fun activeHistoryEpoch(hostId: String): String {
+        require(hostId.isNotBlank()) { "hostId must not be blank" }
+        ensureHistoryEpochJournalRecovered(hostId)
+        return withAllHistoryPageLocks(hostId) {
+            historyEpochReadAuthorityLocked(hostId).activeEpoch
+        }
+    }
+
+    /**
+     * Records a replacement before any new Room row becomes visible. The journal includes the
+     * complete current Room index, so a process death after the mirror transaction but before the
+     * encrypted active pointer can be restored to this exact old, read-only baseline.
+     */
+    suspend fun beginHistoryEpochReplacement(hostId: String, historyEpoch: String): DshHistoryEpochPreparation? = withAllHistoryPageLocks(hostId) {
+        require(hostId.isNotBlank()) { "hostId must not be blank" }
+        require(historyEpoch.isNotBlank()) { "historyEpoch must not be blank" }
+        recoverHistoryEpochJournalLocked(hostId)
+        val current = readWritableHistoryEpochMetadata(hostId)
+        if (current.activeEpoch == historyEpoch) return@withAllHistoryPageLocks null
+        val pending = current.pending
+        val replacementPending = if (pending != null && pending.epoch != historyEpoch) {
+            require(historyEpochMirrorMatchesActiveEpoch(hostId, current.activeEpoch)) {
+                "history epoch mirror is not at the active namespace"
+            }
+            HistoryEpochPending(
+                epoch = historyEpoch,
+                token = UUID.randomUUID().toString(),
+                previous = captureHistoryEpochIndexLocked(hostId),
+            )
+        } else {
+            null
+        }
+        val retained = when {
+            replacementPending != null -> replacementPending
+
+            pending == null -> HistoryEpochPending(
+                epoch = historyEpoch,
+                token = UUID.randomUUID().toString(),
+                previous = captureHistoryEpochIndexLocked(hostId),
+            )
+
+            pending.previous == null -> pending.copy(previous = captureHistoryEpochIndexLocked(hostId))
+
+            else -> pending
+        }
+        if (retained !== pending) {
+            writeHistoryEpochMetadata(hostId, current.copy(pending = retained))
+            if (replacementPending != null) discardHistoryEpochPreparationLocked(hostId, pending)
+        }
+        DshHistoryEpochPreparation(hostId, retained.epoch, retained.token)
+    }
+
+    /**
+     * Writes encrypted pages and epoch-specific previews while the current cache remains fully
+     * readable. Only the encrypted preparation record refers to these new page references.
+     */
+    suspend fun stageHistoryEpochBaseline(
+        preparation: DshHistoryEpochPreparation,
+        baselines: List<DshHistoryEpochBaseline>,
+    ): Boolean = withAllHistoryPageLocks(preparation.hostId) {
+        recoverHistoryEpochJournalLocked(preparation.hostId)
+        val metadata = readWritableHistoryEpochMetadata(preparation.hostId)
+        if (metadata.activeEpoch == preparation.historyEpoch) return@withAllHistoryPageLocks true
+        var pending = metadata.pending
+            ?.takeIf { it.epoch == preparation.historyEpoch && it.token == preparation.token }
+            ?: return@withAllHistoryPageLocks false
+        if (pending.ready) {
+            if (historyEpochBaselinesMatch(pending, baselines)) return@withAllHistoryPageLocks true
+            val previousStage = pending
+            pending = pending.copy(
+                sessions = emptyList(),
+                ready = false,
+                phase = HistoryEpochPendingPhase.READY,
+            )
+            writeHistoryEpochMetadata(preparation.hostId, metadata.copy(pending = pending))
+            discardHistoryEpochPreparationLocked(preparation.hostId, previousStage)
+        }
+
+        val stagedReferences = mutableListOf<String>()
+        val staged = try {
+            baselines.map { baseline ->
+                val write = baseline.cacheWrite
+                val state = baseline.syncState
+                require(write.hostId == preparation.hostId && state.hostId == preparation.hostId) {
+                    "history epoch baseline host mismatch"
+                }
+                require(write.sessionId == state.sessionId) { "history epoch baseline session mismatch" }
+                val pages = buildPagedHistoryPages(write)
+                val rows = stageHistoryPageEntities(pages, stagedReferences)
+                require(writeHistoryEpochPreviewLocked(preparation.hostId, write.sessionId, preparation.historyEpoch, rows)) {
+                    "history epoch preview preparation failed"
+                }
+                HistoryEpochStagedSession(
+                    sessionId = write.sessionId,
+                    pages = rows,
+                    syncState = state.toEntity(),
+                    sourceIdentity = historyEpochBaselineIdentity(baseline),
+                )
+            }
+        } catch (error: Throwable) {
+            stagedReferences.forEach { reference -> runCatching { blobStore.delete(preparation.hostId, reference) } }
+            throw error
+        }
+        try {
+            writeHistoryEpochMetadata(preparation.hostId, metadata.copy(pending = pending.copy(sessions = staged, ready = true)))
+            true
+        } catch (error: Throwable) {
+            stagedReferences.forEach { reference -> runCatching { blobStore.delete(preparation.hostId, reference) } }
+            throw error
+        }
+    }
+
+    /**
+     * Replaces the Room mirror only while an encrypted journal retains the complete old index.
+     * The active pointer is written last. If that write fails after Room commits, the old pointer
+     * remains authoritative and [recoverHistoryEpochJournalLocked] restores the exact old pages
+     * and cursors before any later history, preview, or sync-state read is served.
+     */
+    suspend fun commitHistoryEpochBaseline(preparation: DshHistoryEpochPreparation): Boolean = withAllHistoryPageLocks(preparation.hostId) {
+        recoverHistoryEpochJournalLocked(preparation.hostId)
+        val metadata = readWritableHistoryEpochMetadata(preparation.hostId)
+        if (metadata.activeEpoch == preparation.historyEpoch) return@withAllHistoryPageLocks true
+        val pending = metadata.pending
+            ?.takeIf { it.epoch == preparation.historyEpoch && it.token == preparation.token }
+            ?: return@withAllHistoryPageLocks false
+        if (!pending.ready || pending.phase != HistoryEpochPendingPhase.READY) return@withAllHistoryPageLocks false
+        val previous = pending.previous ?: return@withAllHistoryPageLocks false
+        val applying = pending.copy(phase = HistoryEpochPendingPhase.APPLYING)
+
+        // This durable intent is the recovery boundary. Its write happens before the Room mirror
+        // can contain any new-epoch page or cursor, so a pointer failure never destroys old data.
+        writeHistoryEpochMetadata(preparation.hostId, metadata.copy(pending = applying))
+        var mirrorCommitted = false
+        try {
+            publishHistoryEpochMirrorLocked(preparation.hostId, applying)
+            mirrorCommitted = true
+            // writeNamed uses an fsynced temporary file plus atomic move. It is the single
+            // visibility switch for history previews, Room mirror cursors, and epoch-keyed details.
+            writeHistoryEpochMetadata(
+                preparation.hostId,
+                HistoryEpochMetadata(
+                    activeEpoch = preparation.historyEpoch,
+                    fallback = HistoryEpochFallback(
+                        epoch = metadata.activeEpoch,
+                        // A second epoch change must retain still-cold bodies from earlier
+                        // fallbacks. Newer active rows win, and only migrated targets leave it.
+                        pages = (
+                            previous.pages.map { it.copy(historyEpoch = metadata.activeEpoch) } +
+                                metadata.fallback?.pages.orEmpty().map {
+                                    it.copy(historyEpoch = it.historyEpoch ?: metadata.fallback?.epoch)
+                                }
+                            ).distinctBy { it.sessionId }.filterNot { pageSet ->
+                            pageSet.sessionId in applying.sessions.map { it.sessionId }
+                        },
+                    ),
+                ),
+            )
+            true
+        } catch (error: Throwable) {
+            val restored = if (mirrorCommitted) {
+                // Return callers to a coherent old epoch now; if this transaction itself is
+                // interrupted, the APPLYING journal forces the same restoration on next open.
+                runCatching { restoreHistoryEpochMirrorLocked(preparation.hostId, previous, metadata.activeEpoch) }.isSuccess
+            } else {
+                true
+            }
+            // Never clear APPLYING unless the old Room index is known to be restored. Otherwise
+            // the durable journal itself remains the fail-closed recovery instruction on reopen.
+            if (restored) {
+                runCatching {
+                    writeHistoryEpochMetadata(
+                        preparation.hostId,
+                        metadata.copy(pending = applying.copy(phase = HistoryEpochPendingPhase.READY)),
+                    )
+                }
+            }
+            throw error
+        }
+    }
 
     fun observeUiSnapshot(): Flow<DshUiSnapshot> = database.dshUiSnapshotDao().observe().map {
         it?.toModel() ?: DshUiSnapshot()
@@ -216,11 +943,15 @@ class DshSessionCacheRepository private constructor(
         summaries.forEach { saveSessionSummary(it) }
     }
 
-    suspend fun saveHistoryPage(page: DshHistoryPage) = withHistoryPageLock(page.hostId, page.sessionId) {
+    suspend fun saveHistoryPage(
+        page: DshHistoryPage,
+        expectedHistoryEpoch: String? = null,
+    ): Boolean = withHistoryPageWriteLock(page.hostId, page.sessionId, expectedHistoryEpoch, rejected = false) {
         saveHistoryPageLocked(page)
         if (!page.pageKey.startsWith(RECOVERY_HISTORY_PAGE_PREFIX)) {
             writeHistoryPreviewLocked(page.hostId, page.sessionId)
         }
+        true
     }
 
     /**
@@ -229,7 +960,10 @@ class DshSessionCacheRepository private constructor(
      * index is committed. False means a recovery spool still owns this session and no authority
      * was changed; true means a canonical page was saved or a valid empty terminal marker arrived.
      */
-    suspend fun saveCanonicalHistoryPage(page: DshHistoryPage): Boolean = withHistoryPageLock(page.hostId, page.sessionId) {
+    suspend fun saveCanonicalHistoryPage(
+        page: DshHistoryPage,
+        expectedHistoryEpoch: String? = null,
+    ): Boolean = withHistoryPageWriteLock(page.hostId, page.sessionId, expectedHistoryEpoch, rejected = false) {
         require(page.hostId.isNotBlank()) { "hostId must not be blank" }
         require(page.sessionId.isNotBlank()) { "sessionId must not be blank" }
         require(page.pageKey.isNotBlank()) { "pageKey must not be blank" }
@@ -241,14 +975,14 @@ class DshSessionCacheRepository private constructor(
         val currentRows = dao.getForSession(owner.hostId, owner.sessionId)
         // Recovery owns a resumable spool and must be allowed to publish its own CAS slice.
         if (currentRows.any { it.pageKey.startsWith(RECOVERY_HISTORY_PAGE_PREFIX) }) {
-            return@withHistoryPageLock false
+            return@withHistoryPageWriteLock false
         }
         val incomingEntries = decodeHistoryEntriesJsonStrict(page.entriesJson)
         if (incomingEntries.isEmpty()) {
             require(!page.hasMore) { "empty history cursor page must be terminal" }
             // A terminal empty page is a protocol marker, not an empty replacement for the
             // already cached log. Its caller persists historyComplete after this returns.
-            return@withHistoryPageLock true
+            return@withHistoryPageWriteLock true
         }
         currentRows.firstOrNull { it.pageKey == page.pageKey }?.let { existing ->
             // A repeated cursor response may replace this page as an authoritative whole, but it
@@ -286,7 +1020,7 @@ class DshSessionCacheRepository private constructor(
                 staged.deleteCreatedReferences(owner.hostId)
                 rawReferences.forEach { blobStore.delete(owner.hostId, it) }
                 restoreHistoryPreviewLocked(owner.hostId, owner.sessionId, previousPreview)
-                return@withHistoryPageLock false
+                return@withHistoryPageWriteLock false
             }
             published = true
             // A final latest row can retain the temporary projection reference; reclaim only raw
@@ -303,7 +1037,11 @@ class DshSessionCacheRepository private constructor(
             } else {
                 rawReferences.forEach { blobStore.delete(owner.hostId, it) }
             }
-            runCatching { restoreHistoryPreviewLocked(owner.hostId, owner.sessionId, previousPreview) }
+            try {
+                restoreHistoryPreviewLocked(owner.hostId, owner.sessionId, previousPreview)
+            } catch (_: Throwable) {
+                Unit
+            }
             throw cancelled
         } catch (error: Throwable) {
             staged.deleteCreatedReferences(owner.hostId)
@@ -312,7 +1050,11 @@ class DshSessionCacheRepository private constructor(
             } else {
                 rawReferences.forEach { blobStore.delete(owner.hostId, it) }
             }
-            runCatching { restoreHistoryPreviewLocked(owner.hostId, owner.sessionId, previousPreview) }
+            try {
+                restoreHistoryPreviewLocked(owner.hostId, owner.sessionId, previousPreview)
+            } catch (_: Throwable) {
+                Unit
+            }
             throw error
         } finally {
             previousPreview?.fill(0)
@@ -324,7 +1066,10 @@ class DshSessionCacheRepository private constructor(
      * Atomically extends one cached page instead of allowing a live suffix writer to
      * replace a complete history written by the background synchronizer.
      */
-    suspend fun mergeHistoryPage(page: DshHistoryPage) = withHistoryPageLock(page.hostId, page.sessionId) {
+    suspend fun mergeHistoryPage(
+        page: DshHistoryPage,
+        expectedHistoryEpoch: String? = null,
+    ): Boolean = withHistoryPageWriteLock(page.hostId, page.sessionId, expectedHistoryEpoch, rejected = false) {
         val previous = getHistoryPageLocked(page.hostId, page.sessionId, page.pageKey)
         val merged = if (previous == null) {
             page
@@ -339,13 +1084,17 @@ class DshSessionCacheRepository private constructor(
         if (!merged.pageKey.startsWith(RECOVERY_HISTORY_PAGE_PREFIX)) {
             writeHistoryPreviewLocked(merged.hostId, merged.sessionId)
         }
+        true
     }
 
     /**
      * Writes the shared 128-event segment / 256-event latest layout. Callers that only own a
      * legacy live suffix may retain the currently cached latest page without reopening old pages.
      */
-    suspend fun savePagedHistory(write: DshHistoryCacheWrite): Boolean = withHistoryPageLock(write.hostId, write.sessionId) {
+    suspend fun savePagedHistory(
+        write: DshHistoryCacheWrite,
+        expectedHistoryEpoch: String? = null,
+    ): Boolean = withHistoryPageWriteLock(write.hostId, write.sessionId, expectedHistoryEpoch, rejected = false) {
         require(write.hostId.isNotBlank()) { "hostId must not be blank" }
         require(write.sessionId.isNotBlank()) { "sessionId must not be blank" }
         val current = database.dshHistoryPageDao().get(write.hostId, write.sessionId, LATEST_PAGE)
@@ -358,7 +1107,7 @@ class DshSessionCacheRepository private constructor(
                 // An unreadable or oversized legacy latest remains authoritative until the
                 // resumable preparation path can handle it. Never replace it with a tail-only
                 // live suffix, which would discard its earlier readable body.
-                return@withHistoryPageLock false
+                return@withHistoryPageWriteLock false
             }
         } else {
             null
@@ -366,7 +1115,7 @@ class DshSessionCacheRepository private constructor(
         if (currentSource != null && currentSource.totalEntryCount > HISTORY_CACHE_LATEST_EVENT_LIMIT) {
             // This is a bounded legacy-layout detection, not a tail truncation. Defer the live
             // suffix and retain the complete old latest row for local preparation/retry.
-            return@withHistoryPageLock false
+            return@withHistoryPageWriteLock false
         }
         val currentProjectionRef = current?.projectionsRef
         val retainedProjections = if (write.projectionsJson != null || currentProjectionRef == null) {
@@ -377,7 +1126,7 @@ class DshSessionCacheRepository private constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                return@withHistoryPageLock false
+                return@withHistoryPageWriteLock false
             }
         }
         val entries = if (write.mergeWithLatest) {
@@ -404,10 +1153,26 @@ class DshSessionCacheRepository private constructor(
      * Reads only the independently encrypted preview blob. It deliberately does not open Room
      * page headers or any full history body, so the caller can publish a useful first frame first.
      */
-    suspend fun readHistoryPreview(hostId: String, sessionId: String): DshHistoryPreview? {
+    suspend fun readHistoryPreview(hostId: String, sessionId: String): DshHistoryPreview? = readHistoryPreview(hostId, sessionId, onStage = null)
+
+    internal suspend fun readHistoryPreview(
+        hostId: String,
+        sessionId: String,
+        onStage: ((HistoryPreviewReadMetric) -> Unit)?,
+    ): DshHistoryPreview? {
         require(hostId.isNotBlank()) { "hostId must not be blank" }
         require(sessionId.isNotBlank()) { "sessionId must not be blank" }
-        val bytes = readHistoryPreviewPayloadLocked(hostId, sessionId) ?: return null
+        return withHistoryPageLock(hostId, sessionId, onPreviewReadStage = onStage) {
+            readHistoryPreviewLocked(hostId, sessionId, onStage)
+        }
+    }
+
+    private suspend fun readHistoryPreviewLocked(
+        hostId: String,
+        sessionId: String,
+        onStage: ((HistoryPreviewReadMetric) -> Unit)? = null,
+    ): DshHistoryPreview? {
+        val bytes = readHistoryPreviewPayloadLocked(hostId, sessionId, onStage) ?: return null
         return try {
             decodeHistoryPreview(hostId, sessionId, bytes)
         } finally {
@@ -415,8 +1180,584 @@ class DshSessionCacheRepository private constructor(
         }
     }
 
-    private fun readHistoryPreviewPayloadLocked(hostId: String, sessionId: String): ByteArray? {
-        val reference = previewBlobStore.namedReference(hostId, HISTORY_PREVIEW_KIND, historyPreviewName(hostId, sessionId))
+    private suspend fun activeHistoryEpochForPreview(hostId: String): String = historyEpochReadAuthorityLocked(hostId).activeEpoch
+
+    /**
+     * Reads the current authority at the point a caller consumes it. A fast recovery-gate check
+     * can race an external metadata change, so this must never turn a migrated Room marker into
+     * a legacy preview or fallback read.
+     */
+    private suspend fun historyEpochReadAuthorityLocked(hostId: String): HistoryEpochReadAuthority {
+        historyEpochFailClosedEpochs[hostId]?.let { epoch ->
+            return HistoryEpochReadAuthority(activeEpoch = epoch, fallback = null)
+        }
+        val marker = database.dshSessionSyncStateDao().get(hostId, HISTORY_EPOCH_MARKER_SESSION_ID)
+        val markerEpoch = marker?.takeIf(::isHistoryEpochMarker)?.snapshotId
+        return when (val read = readHistoryEpochMetadataStatus(hostId)) {
+            is HistoryEpochMetadataRead.Value -> {
+                val metadata = read.metadata
+                val markerMatches = if (metadata.activeEpoch == LEGACY_HISTORY_EPOCH) {
+                    marker == null
+                } else {
+                    markerEpoch == metadata.activeEpoch
+                }
+                if (markerMatches) {
+                    HistoryEpochReadAuthority(metadata.activeEpoch, metadata.fallback)
+                } else {
+                    val readOnlyEpoch = markerEpoch ?: metadata.activeEpoch.takeUnless { it == LEGACY_HISTORY_EPOCH }
+                        ?: error("history epoch marker is invalid")
+                    historyEpochFailClosedEpochs[hostId] = readOnlyEpoch
+                    HistoryEpochReadAuthority(readOnlyEpoch, fallback = null)
+                }
+            }
+
+            HistoryEpochMetadataRead.Missing -> when {
+                marker == null -> HistoryEpochReadAuthority(LEGACY_HISTORY_EPOCH, fallback = null)
+
+                markerEpoch != null -> {
+                    adoptUnreadableHistoryEpochMarkerLocked(hostId, requireNotNull(marker))
+                    HistoryEpochReadAuthority(markerEpoch, fallback = null)
+                }
+
+                else -> error("history epoch marker is invalid")
+            }
+
+            HistoryEpochMetadataRead.Invalid -> {
+                if (markerEpoch == null) error("history epoch manifest is invalid")
+                adoptUnreadableHistoryEpochMarkerLocked(hostId, requireNotNull(marker))
+                HistoryEpochReadAuthority(markerEpoch, fallback = null)
+            }
+        }
+    }
+
+    /**
+     * A Room commit can survive a process death while the encrypted pointer still selects the old
+     * namespace. Restore before exposing any history-derived state, rather than guessing which
+     * cursor belongs to the active ordering.
+     */
+    private suspend fun ensureHistoryEpochJournalRecovered(hostId: String): HistoryEpochRecoveryGateOutcome = historyEpochRecoveryGate.ensure(
+        hostId = hostId,
+        isStillRecovered = { isHistoryEpochRecoveryStillValid(hostId) },
+    ) {
+        withAllHistoryPageLocks(hostId) {
+            recoverHistoryEpochJournalLocked(hostId)
+        }
+    }
+
+    /**
+     * Checks the durable authority before reusing an in-process recovery result. This avoids the
+     * global recovery lock for a healthy host, but an external metadata loss or corruption still
+     * returns to the fail-closed recovery path before any history read sees a legacy default.
+     */
+    private suspend fun isHistoryEpochRecoveryStillValid(hostId: String): Boolean {
+        if (historyEpochFailClosedEpochs.containsKey(hostId)) return false
+        return when (val read = readHistoryEpochMetadataStatus(hostId)) {
+            is HistoryEpochMetadataRead.Value -> {
+                read.metadata.pending == null &&
+                    historyEpochMirrorMatchesActiveEpoch(hostId, read.metadata.activeEpoch)
+            }
+
+            HistoryEpochMetadataRead.Missing -> database.dshSessionSyncStateDao()
+                .get(hostId, HISTORY_EPOCH_MARKER_SESSION_ID) == null
+
+            HistoryEpochMetadataRead.Invalid -> false
+        }
+    }
+
+    /**
+     * Returns true only when the encrypted authority and Room epoch marker agree with no pending
+     * replacement. Pending, damaged, or restored journals remain unverified for a later retry.
+     */
+    private suspend fun recoverHistoryEpochJournalLocked(hostId: String): Boolean {
+        val metadata = when (val read = readHistoryEpochMetadataStatus(hostId)) {
+            is HistoryEpochMetadataRead.Value -> read.metadata
+
+            HistoryEpochMetadataRead.Missing -> {
+                val marker = database.dshSessionSyncStateDao().get(hostId, HISTORY_EPOCH_MARKER_SESSION_ID)
+                if (marker != null && isHistoryEpochMarker(marker)) {
+                    // The marker was committed with its pages/cursors in Room. Keep that
+                    // coherent mirror intact, but fail closed to its epoch until the encrypted
+                    // manifest becomes readable again; never reinterpret it as legacy.
+                    adoptUnreadableHistoryEpochMarkerLocked(hostId, marker)
+                    return false
+                }
+                if (marker != null) return false
+                historyEpochFailClosedEpochs.remove(hostId)
+                return true
+            }
+
+            HistoryEpochMetadataRead.Invalid -> {
+                val marker = database.dshSessionSyncStateDao().get(hostId, HISTORY_EPOCH_MARKER_SESSION_ID)
+                if (marker != null && isHistoryEpochMarker(marker)) {
+                    adoptUnreadableHistoryEpochMarkerLocked(hostId, marker)
+                }
+                return false
+            }
+        }
+        val pending = metadata.pending
+        if (pending != null) {
+            if (pending.phase == HistoryEpochPendingPhase.APPLYING && metadata.activeEpoch != pending.epoch) {
+                val previous = pending.previous ?: return false
+                restoreHistoryEpochMirrorLocked(hostId, previous, metadata.activeEpoch)
+                writeHistoryEpochMetadata(
+                    hostId,
+                    metadata.copy(pending = pending.copy(phase = HistoryEpochPendingPhase.READY)),
+                )
+            }
+            return false
+        }
+        if (!historyEpochMirrorMatchesActiveEpoch(hostId, metadata.activeEpoch)) return false
+        historyEpochFailClosedEpochs.remove(hostId)
+        return true
+    }
+
+    private suspend fun captureHistoryEpochIndexLocked(hostId: String): HistoryEpochIndex {
+        val historyDao = database.dshHistoryPageDao()
+        val pages = buildList {
+            historyDao.getOwners()
+                .asSequence()
+                .filter { it.hostId == hostId }
+                .forEach { owner ->
+                    add(
+                        HistoryEpochPageSet(
+                            sessionId = owner.sessionId,
+                            pages = historyDao.getForSession(hostId, owner.sessionId),
+                        ),
+                    )
+                }
+        }
+        return HistoryEpochIndex(
+            pages = pages,
+            syncStates = database.dshSessionSyncStateDao().getForHost(hostId)
+                .filterNot(::isHistoryEpochMarker),
+        )
+    }
+
+    /** Replaces only the history/cursor mirror; host/account/draft/attachment tables are untouched. */
+    private suspend fun restoreHistoryEpochMirrorLocked(
+        hostId: String,
+        index: HistoryEpochIndex,
+        activeEpoch: String,
+    ) {
+        database.withTransaction {
+            val historyDao = database.dshHistoryPageDao()
+            val syncDao = database.dshSessionSyncStateDao()
+            historyDao.deleteForHost(hostId)
+            index.pages.forEach { pageSet -> historyDao.upsertAll(pageSet.pages) }
+            syncDao.deleteForHost(hostId)
+            syncDao.upsertAll(
+                buildList {
+                    addAll(index.syncStates)
+                    historyEpochMarker(hostId, activeEpoch)?.let(::add)
+                },
+            )
+        }
+    }
+
+    /** Publishes target entries and intentionally omits cold old-epoch cursors from the Room mirror. */
+    private suspend fun publishHistoryEpochMirrorLocked(hostId: String, pending: HistoryEpochPending) {
+        database.withTransaction {
+            val historyDao = database.dshHistoryPageDao()
+            val syncDao = database.dshSessionSyncStateDao()
+            historyDao.deleteForHost(hostId)
+            pending.sessions.forEach { staged -> historyDao.upsertAll(staged.pages) }
+            syncDao.deleteForHost(hostId)
+            syncDao.upsertAll(
+                buildList {
+                    addAll(pending.sessions.map(HistoryEpochStagedSession::syncState))
+                    historyEpochMarker(hostId, pending.epoch)?.let(::add)
+                },
+            )
+        }
+    }
+
+    private suspend fun historyEpochMirrorMatchesActiveEpoch(
+        hostId: String,
+        activeEpoch: String,
+    ): Boolean {
+        val marker = database.dshSessionSyncStateDao().get(hostId, HISTORY_EPOCH_MARKER_SESSION_ID)
+        return if (activeEpoch == LEGACY_HISTORY_EPOCH) {
+            marker == null
+        } else {
+            marker != null && isHistoryEpochMarker(marker) && marker.snapshotId == activeEpoch
+        }
+    }
+
+    private fun historyEpochBaselinesMatch(
+        pending: HistoryEpochPending,
+        baselines: List<DshHistoryEpochBaseline>,
+    ): Boolean {
+        if (pending.phase != HistoryEpochPendingPhase.READY) return false
+        val expected = baselines.associateBy { it.syncState.sessionId }
+        if (expected.size != baselines.size || pending.sessions.size != expected.size) return false
+        return pending.sessions.all { staged ->
+            val baseline = expected[staged.sessionId] ?: return@all false
+            staged.sourceIdentity != null && staged.sourceIdentity == historyEpochBaselineIdentity(baseline)
+        }
+    }
+
+    private fun historyEpochBaselineIdentity(baseline: DshHistoryEpochBaseline): String {
+        val write = baseline.cacheWrite
+        val source = JSONObject()
+            .put("hostId", write.hostId)
+            .put("sessionId", write.sessionId)
+            .put(
+                "entries",
+                JSONArray().apply {
+                    write.entries.forEach { entry ->
+                        put(JSONObject().put("event", entry.eventJson).put("view", entry.viewJson ?: JSONObject.NULL))
+                    }
+                },
+            )
+            .put("hasMore", write.hasMore)
+            .put("projections", write.projectionsJson ?: JSONObject.NULL)
+            .put("mergeWithLatest", write.mergeWithLatest)
+            .put("fetchedAt", write.fetchedAt)
+            .put("syncState", baseline.syncState.toEntity().toEpochJsonWithSessionId())
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        return try {
+            MessageDigest.getInstance("SHA-256")
+                .digest(source)
+                .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
+        } finally {
+            source.fill(0)
+        }
+    }
+
+    private fun discardHistoryEpochPreparationLocked(hostId: String, pending: HistoryEpochPending?) {
+        pending ?: return
+        pending.sessions.flatMap { staged ->
+            staged.pages.flatMap { page -> listOfNotNull(page.entriesRef, page.projectionsRef) }
+        }.distinct().forEach { reference ->
+            runCatching { blobStore.delete(hostId, reference) }
+        }
+        pending.sessions.forEach { staged ->
+            runCatching {
+                previewBlobStore.delete(
+                    hostId,
+                    previewBlobStore.namedReference(
+                        hostId,
+                        HISTORY_PREVIEW_KIND,
+                        historyPreviewName(hostId, staged.sessionId, pending.epoch),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun historyEpochMarker(hostId: String, epoch: String): DshSessionSyncStateEntity? = epoch.takeUnless { it == LEGACY_HISTORY_EPOCH }?.let { nonLegacyEpoch ->
+        DshSessionSyncStateEntity(
+            hostId = hostId,
+            sessionId = HISTORY_EPOCH_MARKER_SESSION_ID,
+            snapshotId = nonLegacyEpoch,
+            baselineSeq = HISTORY_EPOCH_MARKER_VERSION,
+            baselineEstablished = true,
+        )
+    }
+
+    private fun isHistoryEpochMarker(state: DshSessionSyncStateEntity): Boolean = state.sessionId == HISTORY_EPOCH_MARKER_SESSION_ID &&
+        state.baselineSeq == HISTORY_EPOCH_MARKER_VERSION &&
+        !state.snapshotId.isNullOrBlank()
+
+    private fun adoptUnreadableHistoryEpochMarkerLocked(
+        hostId: String,
+        marker: DshSessionSyncStateEntity,
+    ) {
+        // readNamed may be transiently unavailable (for example while the Keystore is locked).
+        // The same Room transaction committed this marker with the target history/cursor rows, so
+        // deleting those rows would turn a recoverable metadata read failure into data loss.
+        marker.snapshotId?.let { historyEpochFailClosedEpochs[hostId] = it }
+    }
+
+    private fun readHistoryEpochMetadataStatus(hostId: String): HistoryEpochMetadataRead {
+        return try {
+            val metadata = blobStore.readNamedDecoded(
+                hostId,
+                HISTORY_EPOCH_METADATA_KIND,
+                HISTORY_EPOCH_METADATA_NAME,
+                historyEpochMetadataDecoderOwner,
+            ) { bytes -> decodeHistoryEpochMetadata(hostId, bytes.toString(Charsets.UTF_8)) }
+                ?: return HistoryEpochMetadataRead.Missing
+            HistoryEpochMetadataRead.Value(metadata)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            HistoryEpochMetadataRead.Invalid
+        }
+    }
+
+    private suspend fun readWritableHistoryEpochMetadata(hostId: String): HistoryEpochMetadata {
+        // Missing metadata is legacy only when the transactionally committed mirror also is.
+        // An unreadable migrated manifest must never be overwritten by a new "legacy" journal.
+        return when (val read = readHistoryEpochMetadataStatus(hostId)) {
+            is HistoryEpochMetadataRead.Value -> read.metadata
+
+            HistoryEpochMetadataRead.Missing -> {
+                check(historyEpochMirrorMatchesActiveEpoch(hostId, LEGACY_HISTORY_EPOCH)) {
+                    "history epoch manifest unavailable; replacement is deferred"
+                }
+                HistoryEpochMetadata()
+            }
+
+            HistoryEpochMetadataRead.Invalid -> error("history epoch manifest invalid; replacement is deferred")
+        }
+    }
+
+    private fun writeHistoryEpochMetadata(hostId: String, metadata: HistoryEpochMetadata) {
+        // This runs under the full history lock set. Invalidate before encoding so a failed
+        // durable write can never leave an earlier recovery observation marked healthy.
+        historyEpochRecoveryGate.invalidate(hostId)
+        blobStore.invalidateNamedDecoded(hostId, HISTORY_EPOCH_METADATA_KIND, HISTORY_EPOCH_METADATA_NAME)
+        val bytes = encodeHistoryEpochMetadata(metadata).toByteArray(Charsets.UTF_8)
+        try {
+            blobStore.writeNamed(hostId, HISTORY_EPOCH_METADATA_KIND, HISTORY_EPOCH_METADATA_NAME, bytes)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    private fun encodeHistoryEpochMetadata(metadata: HistoryEpochMetadata): String = JSONObject()
+        .put("version", HISTORY_EPOCH_METADATA_VERSION)
+        .put("activeEpoch", metadata.activeEpoch)
+        .apply {
+            metadata.fallback?.let { fallback ->
+                put(
+                    "fallback",
+                    JSONObject()
+                        .put("epoch", fallback.epoch)
+                        .put("pages", HistoryEpochIndex(pages = fallback.pages).toEpochJson()),
+                )
+            }
+            metadata.pending?.let { pending ->
+                put(
+                    "pending",
+                    JSONObject()
+                        .put("epoch", pending.epoch)
+                        .put("token", pending.token)
+                        .put("ready", pending.ready)
+                        .put("phase", pending.phase.name)
+                        .apply { pending.previous?.let { put("previous", it.toEpochJson()) } }
+                        .put(
+                            "sessions",
+                            JSONArray().apply {
+                                pending.sessions.forEach { staged -> put(staged.toEpochJson()) }
+                            },
+                        ),
+                )
+            }
+        }
+        .toString()
+
+    private fun decodeHistoryEpochMetadata(hostId: String, raw: String): HistoryEpochMetadata {
+        val root = JSONObject(raw)
+        val version = root.optInt("version", -1)
+        require(version in 1..HISTORY_EPOCH_METADATA_VERSION) { "history epoch metadata version is invalid" }
+        val activeEpoch = root.optString("activeEpoch").takeIf { it.isNotBlank() } ?: LEGACY_HISTORY_EPOCH
+        val fallback = if (version >= 2) {
+            root.optJSONObject("fallback")?.let { objectValue ->
+                val epoch = objectValue.optString("epoch").takeIf { it.isNotBlank() }
+                    ?: error("history epoch fallback epoch is invalid")
+                val pages = objectValue.optJSONObject("pages")?.toEpochIndex(hostId)?.pages
+                    ?: error("history epoch fallback pages are invalid")
+                HistoryEpochFallback(epoch, pages)
+            }
+        } else {
+            null
+        }
+        val pendingObject = root.optJSONObject("pending") ?: return HistoryEpochMetadata(activeEpoch, fallback)
+        val epoch = pendingObject.optString("epoch").takeIf { it.isNotBlank() } ?: error("history epoch pending epoch is invalid")
+        val token = pendingObject.optString("token").takeIf { it.isNotBlank() } ?: error("history epoch pending token is invalid")
+        val sessions = pendingObject.optJSONArray("sessions") ?: JSONArray()
+        val staged = buildList {
+            for (index in 0 until sessions.length()) {
+                add((sessions.optJSONObject(index) ?: error("history epoch pending session is invalid")).toEpochStagedSession(hostId))
+            }
+        }
+        val previous = if (version >= 2) pendingObject.optJSONObject("previous")?.toEpochIndex(hostId) else null
+        val phase = pendingObject.optString("phase")
+            .takeIf { it.isNotBlank() }
+            ?.let { rawPhase -> HistoryEpochPendingPhase.entries.firstOrNull { it.name == rawPhase } }
+            ?: HistoryEpochPendingPhase.READY
+        return HistoryEpochMetadata(
+            activeEpoch = activeEpoch,
+            fallback = fallback,
+            pending = HistoryEpochPending(
+                epoch = epoch,
+                token = token,
+                previous = previous,
+                sessions = staged,
+                ready = pendingObject.optBoolean("ready", false),
+                phase = phase,
+            ),
+        )
+    }
+
+    private fun HistoryEpochIndex.toEpochJson(): JSONObject = JSONObject()
+        .put(
+            "pages",
+            JSONArray().apply {
+                pages.forEach { pageSet ->
+                    put(
+                        JSONObject()
+                            .put("sessionId", pageSet.sessionId)
+                            .apply { pageSet.historyEpoch?.let { put("historyEpoch", it) } }
+                            .put("pages", JSONArray().apply { pageSet.pages.forEach { put(it.toEpochJson()) } }),
+                    )
+                }
+            },
+        )
+        .put("syncStates", JSONArray().apply { syncStates.forEach { put(it.toEpochJsonWithSessionId()) } })
+
+    private fun JSONObject.toEpochIndex(hostId: String): HistoryEpochIndex {
+        val pageSets = optJSONArray("pages") ?: JSONArray()
+        val pages = buildList {
+            for (index in 0 until pageSets.length()) {
+                val pageSet = pageSets.optJSONObject(index) ?: error("history epoch page set is invalid")
+                val sessionId = pageSet.optString("sessionId").takeIf { it.isNotBlank() }
+                    ?: error("history epoch page set session id is invalid")
+                val rows = pageSet.optJSONArray("pages") ?: error("history epoch page set rows are invalid")
+                add(
+                    HistoryEpochPageSet(
+                        sessionId = sessionId,
+                        historyEpoch = pageSet.optString("historyEpoch").takeIf { it.isNotBlank() },
+                        pages = buildList {
+                            for (pageIndex in 0 until rows.length()) {
+                                add(
+                                    (rows.optJSONObject(pageIndex) ?: error("history epoch page row is invalid"))
+                                        .toEpochEntity(hostId, sessionId),
+                                )
+                            }
+                        },
+                    ),
+                )
+            }
+        }
+        val stateValues = optJSONArray("syncStates") ?: JSONArray()
+        val states = buildList {
+            for (index in 0 until stateValues.length()) {
+                val state = stateValues.optJSONObject(index) ?: error("history epoch sync state is invalid")
+                val sessionId = state.optString("sessionId").takeIf { it.isNotBlank() }
+                    ?: error("history epoch sync session id is invalid")
+                add(state.toEpochSyncState(hostId, sessionId))
+            }
+        }
+        return HistoryEpochIndex(pages, states)
+    }
+
+    private fun HistoryEpochStagedSession.toEpochJson(): JSONObject = JSONObject()
+        .put("sessionId", sessionId)
+        .put("pages", JSONArray().apply { pages.forEach { put(it.toEpochJson()) } })
+        .put("syncState", syncState.toEpochJson())
+        .apply { sourceIdentity?.let { put("sourceIdentity", it) } }
+
+    private fun JSONObject.toEpochStagedSession(hostId: String): HistoryEpochStagedSession {
+        val sessionId = optString("sessionId").takeIf { it.isNotBlank() }
+            ?: error("history epoch pending session id is invalid")
+        val pages = optJSONArray("pages") ?: error("history epoch pending pages are invalid")
+        val rows = buildList {
+            for (pageIndex in 0 until pages.length()) {
+                add(
+                    (pages.optJSONObject(pageIndex) ?: error("history epoch pending page is invalid"))
+                        .toEpochEntity(hostId, sessionId),
+                )
+            }
+        }
+        val state = optJSONObject("syncState")?.toEpochSyncState(hostId, sessionId)
+            ?: error("history epoch pending sync state is invalid")
+        return HistoryEpochStagedSession(
+            sessionId = sessionId,
+            pages = rows,
+            syncState = state,
+            sourceIdentity = optString("sourceIdentity").takeIf { it.isNotBlank() },
+        )
+    }
+
+    private fun DshHistoryPageEntity.toEpochJson(): JSONObject = JSONObject()
+        .put("pageKey", pageKey)
+        .put("beforeSeq", beforeSeq ?: JSONObject.NULL)
+        .put("hasMore", hasMore)
+        .put("entriesRef", entriesRef)
+        .put("projectionsRef", projectionsRef ?: JSONObject.NULL)
+        .put("fetchedAt", fetchedAt)
+
+    private fun JSONObject.toEpochEntity(hostId: String, sessionId: String): DshHistoryPageEntity = DshHistoryPageEntity(
+        hostId = hostId,
+        sessionId = sessionId,
+        pageKey = optString("pageKey").takeIf { it.isNotBlank() } ?: error("history epoch page key is invalid"),
+        beforeSeq = (opt("beforeSeq").takeUnless { it == JSONObject.NULL } as? Number)?.toLong(),
+        hasMore = optBoolean("hasMore", false),
+        entriesRef = optString("entriesRef").takeIf { it.isNotBlank() } ?: error("history epoch entries ref is invalid"),
+        projectionsRef = opt("projectionsRef").takeUnless { it == JSONObject.NULL } as? String,
+        fetchedAt = optLong("fetchedAt", 0L),
+    )
+
+    private fun DshSessionSyncStateEntity.toEpochJson(): JSONObject = JSONObject()
+        .put("lastAppliedSeq", lastAppliedSeq)
+        .put("lastKnownServerSeq", lastKnownServerSeq)
+        .put("oldestCachedSeq", oldestCachedSeq ?: JSONObject.NULL)
+        .put("historyComplete", historyComplete)
+        .put("generation", generation)
+        .put("snapshotId", snapshotId ?: JSONObject.NULL)
+        .put("baselineSeq", baselineSeq)
+        .put("baselineEstablished", baselineEstablished)
+        .put("lastNotifiedSeq", lastNotifiedSeq)
+        .put("lastNotifiedKind", lastNotifiedKind ?: JSONObject.NULL)
+        .put("updatedAt", updatedAt)
+
+    private fun DshSessionSyncStateEntity.toEpochJsonWithSessionId(): JSONObject = toEpochJson()
+        .put("sessionId", sessionId)
+
+    private fun JSONObject.toEpochSyncState(hostId: String, sessionId: String): DshSessionSyncStateEntity = DshSessionSyncStateEntity(
+        hostId = hostId,
+        sessionId = sessionId,
+        lastAppliedSeq = optLong("lastAppliedSeq", -1L),
+        lastKnownServerSeq = optLong("lastKnownServerSeq", -1L),
+        oldestCachedSeq = (opt("oldestCachedSeq").takeUnless { it == JSONObject.NULL } as? Number)?.toLong(),
+        historyComplete = optBoolean("historyComplete", false),
+        generation = optLong("generation", 0L),
+        snapshotId = opt("snapshotId").takeUnless { it == JSONObject.NULL } as? String,
+        baselineSeq = optLong("baselineSeq", -1L),
+        baselineEstablished = optBoolean("baselineEstablished", false),
+        lastNotifiedSeq = optLong("lastNotifiedSeq", -1L),
+        lastNotifiedKind = opt("lastNotifiedKind").takeUnless { it == JSONObject.NULL } as? String,
+        updatedAt = optLong("updatedAt", 0L),
+    )
+
+    private suspend fun readHistoryPreviewPayloadLocked(
+        hostId: String,
+        sessionId: String,
+        onStage: ((HistoryPreviewReadMetric) -> Unit)? = null,
+    ): ByteArray? {
+        val authorityStartedAt = onStage?.let { System.nanoTime() }
+        val authority = historyEpochReadAuthorityLocked(hostId)
+        authorityStartedAt?.let { startedAt ->
+            recordPreviewReadStage(onStage, HistoryPreviewReadPhase.AUTHORITY, startedAt)
+        }
+        // When the encrypted manifest is temporarily unreadable, a committed Room marker pins
+        // this process to its target epoch. Never open a legacy preview merely because the
+        // manifest could not be decrypted at that instant.
+        readHistoryPreviewPayloadForEpochLocked(hostId, sessionId, authority.activeEpoch)?.let { return it }
+        // A cold session has no active new-epoch cursor or Room index. Its older preview may be
+        // rendered as a real-body fallback only; no caller can infer a new cursor from it.
+        val fallback = authority.fallback
+        val fallbackPages = fallback?.pages?.firstOrNull { it.sessionId == sessionId }
+        if (fallbackPages != null && database.dshHistoryPageDao().getForSession(hostId, sessionId).isEmpty()) {
+            return readHistoryPreviewPayloadForEpochLocked(hostId, sessionId, fallbackPages.historyEpoch ?: fallback.epoch)
+        }
+        return null
+    }
+
+    private fun readHistoryPreviewPayloadForEpochLocked(
+        hostId: String,
+        sessionId: String,
+        historyEpoch: String,
+    ): ByteArray? {
+        val reference = previewBlobStore.namedReference(
+            hostId,
+            HISTORY_PREVIEW_KIND,
+            historyPreviewName(hostId, sessionId, historyEpoch),
+        )
         val bytes = when (val result = previewBlobStore.readBounded(hostId, reference, HISTORY_PREVIEW_MAX_ENCRYPTED_BYTES)) {
             is DshBoundedBlobRead.Value -> result.bytes
 
@@ -455,7 +1796,9 @@ class DshSessionCacheRepository private constructor(
         var oversized = 0
         owners.forEach { owner ->
             try {
-                withHistoryPageLock(owner.hostId, owner.sessionId) { prepareHistoryPreviewLocked(owner) }
+                withLocalHistoryPageWriteLock(owner.hostId, owner.sessionId, rejected = false) {
+                    prepareHistoryPreviewLocked(owner)
+                }
                     .let { converted ->
                         if (converted) completed++ else skipped++
                     }
@@ -559,13 +1902,22 @@ class DshSessionCacheRepository private constructor(
         expectedRevision: String,
     ): DshHistoryRepairStaging = withHistoryPageLock(owner.hostId, owner.sessionId) {
         require(expectedRevision.isNotBlank()) { "repair revision must not be blank" }
+        val historyEpoch = currentWritableHistoryEpochLocked(owner.hostId)
+            ?: error("history epoch replacement is pending")
         val previous = readHistoryRepairStagingLocked(owner)
-        if (previous != null && previous.expectedRevision == expectedRevision) return@withHistoryPageLock previous
+        if (
+            previous != null &&
+            previous.expectedRevision == expectedRevision &&
+            previous.historyEpoch == historyEpoch
+        ) {
+            return@withHistoryPageLock previous
+        }
         previous?.let { deleteHistoryRepairStagingLocked(it) }
         val staging = DshHistoryRepairStaging(
             owner = owner,
             expectedRevision = expectedRevision,
             attemptId = UUID.randomUUID().toString(),
+            historyEpoch = historyEpoch,
         )
         writeHistoryRepairStagingLocked(staging)
         staging
@@ -578,6 +1930,9 @@ class DshSessionCacheRepository private constructor(
     ): DshHistoryRepairStaging = withHistoryPageLock(staging.owner.hostId, staging.owner.sessionId) {
         val current = readHistoryRepairStagingLocked(staging.owner)
         require(current == staging) { "history repair staging changed concurrently" }
+        require(historyEpochWriteAllowedLocked(staging.owner.hostId, current.historyEpoch)) {
+            "history repair epoch changed"
+        }
         require(page.entries.isNotEmpty() && page.entries.size <= HISTORY_REPAIR_PAGE_SIZE) {
             "history repair page entry count is invalid"
         }
@@ -680,6 +2035,9 @@ class DshSessionCacheRepository private constructor(
     ): DshHistoryRepairCommit = withHistoryPageLock(staging.owner.hostId, staging.owner.sessionId) {
         val currentStaging = readHistoryRepairStagingLocked(staging.owner)
         require(currentStaging == staging) { "history repair staging changed before commit" }
+        if (!historyEpochWriteAllowedLocked(staging.owner.hostId, staging.historyEpoch)) {
+            return@withHistoryPageLock DshHistoryRepairCommit.Stale
+        }
         validateHistoryRepairStaging(staging)
         val dao = database.dshHistoryPageDao()
         val currentRows = dao.getForSession(staging.owner.hostId, staging.owner.sessionId)
@@ -897,11 +2255,14 @@ class DshSessionCacheRepository private constructor(
         .digest("${owner.hostId}\u0000${owner.sessionId}".toByteArray(Charsets.UTF_8))
         .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
 
-    suspend fun saveRecoveryHistoryPage(page: DshHistoryPage) {
+    suspend fun saveRecoveryHistoryPage(
+        page: DshHistoryPage,
+        expectedHistoryEpoch: String? = null,
+    ): Boolean {
         require(parseRecoveryHistoryPageKey(page.pageKey) != null) {
             "recovery page key must encode its next cursor"
         }
-        saveHistoryPage(page)
+        return saveHistoryPage(page, expectedHistoryEpoch)
     }
 
     suspend fun listRecoveryHistoryPageHeaders(
@@ -944,11 +2305,17 @@ class DshSessionCacheRepository private constructor(
         recoveryPageKeys: Collection<String>,
         progress: DshSessionSyncState? = null,
         expectedRevision: String,
+        expectedHistoryEpoch: String? = null,
     ): DshRecoveredHistoryCommit {
         val owner = canonicalPages.firstOrNull() ?: return DshRecoveredHistoryCommit.Stale
         val hostId = owner.hostId
         val sessionId = owner.sessionId
-        return withHistoryPageLock(hostId, sessionId) {
+        return withHistoryPageWriteLock(
+            hostId,
+            sessionId,
+            expectedHistoryEpoch,
+            rejected = DshRecoveredHistoryCommit.Stale,
+        ) {
             require(hostId.isNotBlank() && sessionId.isNotBlank()) { "history owner must not be blank" }
             require(canonicalPages.all { it.hostId == hostId && it.sessionId == sessionId }) {
                 "recovered pages must belong to one session"
@@ -1000,7 +2367,7 @@ class DshSessionCacheRepository private constructor(
                 }
                 if (!committed) {
                     createdReferences.forEach { blobStore.delete(hostId, it) }
-                    return@withHistoryPageLock DshRecoveredHistoryCommit.Stale
+                    return@withHistoryPageWriteLock DshRecoveredHistoryCommit.Stale
                 }
                 // Room now owns these durable references. Nothing after this point may delete
                 // them, including a cancellation while rebuilding the disposable preview.
@@ -1080,9 +2447,10 @@ class DshSessionCacheRepository private constructor(
     suspend fun replaceHistoryPages(
         pages: List<DshHistoryPage>,
         expectedCurrent: List<DshHistoryPage>? = null,
+        expectedHistoryEpoch: String? = null,
     ): Boolean {
         val owner = pages.firstOrNull() ?: return false
-        return withHistoryPageLock(owner.hostId, owner.sessionId) {
+        return withHistoryPageWriteLock(owner.hostId, owner.sessionId, expectedHistoryEpoch, rejected = false) {
             replaceHistoryPagesLocked(pages, expectedCurrent = expectedCurrent)
         }
     }
@@ -1225,10 +2593,13 @@ class DshSessionCacheRepository private constructor(
         sessionId: String,
         pageKey: String,
     ): DshHistoryPageSnapshot? = withHistoryPageLock(hostId, sessionId) {
-        val page = getHistoryPageLocked(hostId, sessionId, pageKey) ?: return@withHistoryPageLock null
+        val rows = historyPageRowsForReadLocked(hostId, sessionId)
+        val page = rows.firstOrNull { it.pageKey == pageKey }
+            ?.let(::decodeHistoryPageRow)
+            ?: return@withHistoryPageLock null
         DshHistoryPageSnapshot(
             page = page,
-            headers = database.dshHistoryPageDao().getHeadersForSession(hostId, sessionId)
+            headers = rows.map { row -> row.toHistoryPageHeader() }
                 .filterNot { it.pageKey.startsWith(RECOVERY_HISTORY_PAGE_PREFIX) },
         )
     }
@@ -1249,23 +2620,62 @@ class DshSessionCacheRepository private constructor(
         )
     }
 
-    private suspend fun getHistoryPageLocked(hostId: String, sessionId: String, pageKey: String): DshHistoryPage? = database.dshHistoryPageDao()
+    private suspend fun getHistoryPageLocked(hostId: String, sessionId: String, pageKey: String): DshHistoryPage? = activeHistoryPageRow(hostId, sessionId, pageKey)
+        ?: fallbackHistoryPageRowForReadLocked(hostId, sessionId, pageKey)
+            ?.let(::decodeHistoryPageRow)
+
+    private suspend fun activeHistoryPageRow(hostId: String, sessionId: String, pageKey: String): DshHistoryPage? = database.dshHistoryPageDao()
         .get(hostId, sessionId, pageKey)
         ?.let(::decodeHistoryPageRow)
 
+    /**
+     * Exposes a cold pre-migration page only as a body read. It is deliberately absent from
+     * [hasHistoryPage], cursor selection, and sync state, so it can never seed a new epoch delta.
+     */
+    private suspend fun fallbackHistoryPageRowForReadLocked(
+        hostId: String,
+        sessionId: String,
+        pageKey: String,
+    ): DshHistoryPageEntity? = historyEpochReadAuthorityLocked(hostId).fallback
+        ?.pages
+        ?.firstOrNull { it.sessionId == sessionId }
+        ?.pages
+        ?.firstOrNull { it.pageKey == pageKey }
+
+    private suspend fun historyPageRowsForReadLocked(hostId: String, sessionId: String): List<DshHistoryPageEntity> {
+        val activeRows = database.dshHistoryPageDao().getForSession(hostId, sessionId)
+        return activeRows.ifEmpty {
+            historyEpochReadAuthorityLocked(hostId).fallback
+                ?.pages
+                ?.firstOrNull { it.sessionId == sessionId }
+                ?.pages
+                .orEmpty()
+        }
+    }
+
     suspend fun listHistoryPages(hostId: String, sessionId: String): List<DshHistoryPage> = withHistoryPageLock(hostId, sessionId) {
-        database.dshHistoryPageDao()
-            .getForSession(hostId, sessionId)
+        historyPageRowsForReadLocked(hostId, sessionId)
             .filterNot { it.pageKey.startsWith(RECOVERY_HISTORY_PAGE_PREFIX) }
             .mapNotNull(::decodeHistoryPageRow)
     }
 
     /** Returns only Room metadata and never opens or decrypts history/projection blobs. */
     suspend fun listHistoryPageHeaders(hostId: String, sessionId: String): List<DshHistoryPageHeader> = withHistoryPageLock(hostId, sessionId) {
-        database.dshHistoryPageDao()
-            .getHeadersForSession(hostId, sessionId)
+        val activeHeaders = database.dshHistoryPageDao().getHeadersForSession(hostId, sessionId)
+        activeHeaders.ifEmpty {
+            historyPageRowsForReadLocked(hostId, sessionId).map { row -> row.toHistoryPageHeader() }
+        }
             .filterNot { it.pageKey.startsWith(RECOVERY_HISTORY_PAGE_PREFIX) }
     }
+
+    private fun DshHistoryPageEntity.toHistoryPageHeader(): DshHistoryPageHeader = DshHistoryPageHeader(
+        hostId = hostId,
+        sessionId = sessionId,
+        pageKey = pageKey,
+        beforeSeq = beforeSeq,
+        hasMore = hasMore,
+        fetchedAt = fetchedAt,
+    )
 
     private suspend fun prepareHistoryPreviewLocked(owner: DshHistoryOwner): Boolean {
         val allRows = database.dshHistoryPageDao().getForSession(owner.hostId, owner.sessionId)
@@ -1276,7 +2686,7 @@ class DshSessionCacheRepository private constructor(
         val previewSource = previewSourceRows(rows)
         val sourceVersion = historyPreviewSourceVersion(previewSource)
         val sourcePages = previewSource.map { row -> readBoundedPreviewSourcePage(row) }
-        val existingPreview = readHistoryPreview(owner.hostId, owner.sessionId)
+        val existingPreview = readHistoryPreviewLocked(owner.hostId, owner.sessionId)
         if (
             sourcePages.size == previewSource.size &&
             existingPreview?.sourceVersion == sourceVersion &&
@@ -1655,20 +3065,22 @@ class DshSessionCacheRepository private constructor(
         payload: ByteArray,
         expectedSourceVersion: String,
     ) {
-        previewBlobStore.writeNamed(hostId, HISTORY_PREVIEW_KIND, historyPreviewName(hostId, sessionId), payload)
-        check(readHistoryPreview(hostId, sessionId)?.sourceVersion == expectedSourceVersion) {
+        val historyEpoch = activeHistoryEpochForPreview(hostId)
+        previewBlobStore.writeNamed(hostId, HISTORY_PREVIEW_KIND, historyPreviewName(hostId, sessionId, historyEpoch), payload)
+        check(readHistoryPreviewLocked(hostId, sessionId)?.sourceVersion == expectedSourceVersion) {
             "history preview atomic replacement did not verify"
         }
     }
 
-    private fun restoreHistoryPreviewLocked(hostId: String, sessionId: String, previous: ByteArray?) {
+    private suspend fun restoreHistoryPreviewLocked(hostId: String, sessionId: String, previous: ByteArray?) {
+        val historyEpoch = activeHistoryEpochForPreview(hostId)
         if (previous == null) {
             previewBlobStore.delete(
                 hostId,
-                previewBlobStore.namedReference(hostId, HISTORY_PREVIEW_KIND, historyPreviewName(hostId, sessionId)),
+                previewBlobStore.namedReference(hostId, HISTORY_PREVIEW_KIND, historyPreviewName(hostId, sessionId, historyEpoch)),
             )
         } else {
-            previewBlobStore.writeNamed(hostId, HISTORY_PREVIEW_KIND, historyPreviewName(hostId, sessionId), previous)
+            previewBlobStore.writeNamed(hostId, HISTORY_PREVIEW_KIND, historyPreviewName(hostId, sessionId, historyEpoch), previous)
         }
     }
 
@@ -1734,8 +3146,22 @@ class DshSessionCacheRepository private constructor(
         }
     }
 
-    private suspend fun writeHistoryPreviewLocked(hostId: String, sessionId: String): Boolean = try {
-        val rows = canonicalHistoryRows(hostId, sessionId)
+    private suspend fun writeHistoryPreviewLocked(hostId: String, sessionId: String): Boolean {
+        val historyEpoch = currentWritableHistoryEpochLocked(hostId) ?: return false
+        return writeHistoryEpochPreviewLocked(
+            hostId = hostId,
+            sessionId = sessionId,
+            historyEpoch = historyEpoch,
+            rows = canonicalHistoryRows(hostId, sessionId),
+        )
+    }
+
+    private suspend fun writeHistoryEpochPreviewLocked(
+        hostId: String,
+        sessionId: String,
+        historyEpoch: String,
+        rows: List<DshHistoryPageEntity>,
+    ): Boolean = try {
         val sourceRows = previewSourceRows(rows)
         if (sourceRows.isEmpty()) return false
         val sourcePages = sourceRows.map { row -> readBoundedPreviewSourcePage(row) }
@@ -1760,7 +3186,12 @@ class DshSessionCacheRepository private constructor(
         val payload = encodeHistoryPreview(preview)
         try {
             if (payload.size > HISTORY_PREVIEW_MAX_BYTES) return false
-            previewBlobStore.writeNamed(hostId, HISTORY_PREVIEW_KIND, historyPreviewName(hostId, sessionId), payload)
+            previewBlobStore.writeNamed(
+                hostId,
+                HISTORY_PREVIEW_KIND,
+                historyPreviewName(hostId, sessionId, historyEpoch),
+                payload,
+            )
             true
         } finally {
             payload.fill(0)
@@ -1827,7 +3258,9 @@ class DshSessionCacheRepository private constructor(
 
     private fun historyRowsSourceVersion(rows: List<DshHistoryPageEntity>): String = historySourceVersion(rows)
 
-    private fun historyPreviewSourceVersion(rows: List<DshHistoryPageEntity>): String = historySourceVersion(rows)
+    // The preview representation can change without migrating authoritative history. An older
+    // readable preview remains a fallback, but preparation must rebuild its truncated references.
+    private fun historyPreviewSourceVersion(rows: List<DshHistoryPageEntity>): String = "tool-ref-v2:" + historySourceVersion(rows)
 
     private fun historySourceVersion(rows: List<DshHistoryPageEntity>): String = MessageDigest.getInstance("SHA-256")
         .digest(
@@ -1845,9 +3278,17 @@ class DshSessionCacheRepository private constructor(
         )
         .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
 
-    private fun historyPreviewName(hostId: String, sessionId: String): String = MessageDigest.getInstance("SHA-256")
-        .digest("$hostId\u0000$sessionId".toByteArray(Charsets.UTF_8))
-        .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
+    private fun historyPreviewName(hostId: String, sessionId: String, historyEpoch: String): String {
+        // Preserve the old legacy filename so genuine v0/v2 bodies remain available offline.
+        val material = if (historyEpoch == LEGACY_HISTORY_EPOCH) {
+            "$hostId\u0000$sessionId"
+        } else {
+            "$hostId\u0000$sessionId\u0000$historyEpoch"
+        }
+        return MessageDigest.getInstance("SHA-256")
+            .digest(material.toByteArray(Charsets.UTF_8))
+            .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
+    }
 
     private fun canonicalLayoutMatches(
         existing: List<DshHistoryPage>,
@@ -1864,13 +3305,13 @@ class DshSessionCacheRepository private constructor(
         }
     }
 
-    suspend fun getDraft(hostId: String, sessionId: String): DshSessionDraft? {
-        val row = database.dshSessionDraftDao().get(hostId, sessionId) ?: return null
-        val payload = blobStore.read(hostId, row.payloadRef)?.toString(Charsets.UTF_8) ?: return null
-        return runCatching { decodeDraft(row.hostId, row.sessionId, row.updatedAt, payload) }.getOrNull()
+    suspend fun getDraft(hostId: String, sessionId: String): DshSessionDraft? = withContext(ioDispatcher) {
+        val row = database.dshSessionDraftDao().get(hostId, sessionId) ?: return@withContext null
+        val payload = blobStore.read(hostId, row.payloadRef)?.toString(Charsets.UTF_8) ?: return@withContext null
+        runCatching { decodeDraft(row.hostId, row.sessionId, row.updatedAt, payload) }.getOrNull()
     }
 
-    suspend fun saveDraft(draft: DshSessionDraft) {
+    suspend fun saveDraft(draft: DshSessionDraft): Unit = withContext(ioDispatcher) {
         require(draft.hostId.isNotBlank()) { "hostId must not be blank" }
         require(draft.sessionId.isNotBlank()) { "sessionId must not be blank" }
         val dao = database.dshSessionDraftDao()
@@ -1896,7 +3337,7 @@ class DshSessionCacheRepository private constructor(
         previous?.payloadRef?.let { blobStore.delete(draft.hostId, it) }
     }
 
-    suspend fun deleteDraft(hostId: String, sessionId: String) {
+    suspend fun deleteDraft(hostId: String, sessionId: String): Unit = withContext(ioDispatcher) {
         val row = database.dshSessionDraftDao().get(hostId, sessionId)
         database.dshSessionDraftDao().delete(hostId, sessionId)
         row?.let { blobStore.delete(hostId, it.payloadRef) }
@@ -1958,18 +3399,62 @@ class DshSessionCacheRepository private constructor(
         row?.let { blobStore.delete(hostId, it.payloadRef) }
     }
 
-    suspend fun getSyncState(hostId: String, sessionId: String): DshSessionSyncState? = database.dshSessionSyncStateDao().get(hostId, sessionId)?.toModel()
-
-    suspend fun listSyncStates(hostId: String): List<DshSessionSyncState> = database.dshSessionSyncStateDao().getForHost(hostId).map { it.toModel() }
-
-    suspend fun saveSyncState(state: DshSessionSyncState) {
-        require(state.hostId.isNotBlank()) { "hostId must not be blank" }
-        require(state.sessionId.isNotBlank()) { "sessionId must not be blank" }
-        database.dshSessionSyncStateDao().upsert(state.toEntity())
+    suspend fun getSyncState(hostId: String, sessionId: String): DshSessionSyncState? {
+        require(sessionId.isNotBlank()) { "sessionId must not be blank" }
+        return withHistoryPageLock(hostId, sessionId) {
+            database.dshSessionSyncStateDao().get(hostId, sessionId)?.toModel()
+        }
     }
 
-    suspend fun saveSyncStates(states: List<DshSessionSyncState>) {
-        database.dshSessionSyncStateDao().upsertAll(states.map { it.toEntity() })
+    suspend fun listSyncStates(hostId: String): List<DshSessionSyncState> {
+        ensureHistoryEpochJournalRecovered(hostId)
+        return withAllHistoryPageLocks(hostId) {
+            database.dshSessionSyncStateDao().getForHost(hostId)
+                .filterNot(::isHistoryEpochMarker)
+                .map { it.toModel() }
+        }
+    }
+
+    suspend fun saveSyncState(
+        state: DshSessionSyncState,
+        expectedHistoryEpoch: String? = null,
+    ): Boolean {
+        require(state.hostId.isNotBlank()) { "hostId must not be blank" }
+        require(state.sessionId.isNotBlank()) { "sessionId must not be blank" }
+        return withHistoryPageWriteLock(
+            state.hostId,
+            state.sessionId,
+            expectedHistoryEpoch,
+            rejected = false,
+        ) {
+            database.dshSessionSyncStateDao().upsert(state.toEntity())
+            true
+        }
+    }
+
+    suspend fun saveSyncStates(
+        states: List<DshSessionSyncState>,
+        expectedHistoryEpochs: Map<String, String> = emptyMap(),
+    ): Boolean {
+        if (states.isEmpty()) return true
+        states.forEach {
+            require(it.hostId.isNotBlank()) { "hostId must not be blank" }
+            require(it.sessionId.isNotBlank()) { "sessionId must not be blank" }
+        }
+        for (hostId in states.mapTo(linkedSetOf()) { it.hostId }) {
+            ensureHistoryEpochJournalRecovered(hostId)
+        }
+        return withHistoryPageLocksForHosts(states.map { it.hostId }) {
+            if (
+                states.asSequence().map { it.hostId }.distinct().any { hostId ->
+                    !historyEpochWriteAllowedLocked(hostId, expectedHistoryEpochs[hostId])
+                }
+            ) {
+                return@withHistoryPageLocksForHosts false
+            }
+            database.dshSessionSyncStateDao().upsertAll(states.map { it.toEntity() })
+            true
+        }
     }
 
     /** Stores one pending image as an encrypted no-backup blob and returns its opaque reference. */
@@ -1986,7 +3471,10 @@ class DshSessionCacheRepository private constructor(
     /** Remove all cached projects, sessions, history, drafts and encrypted blobs for one Host. */
     suspend fun clearHost(hostId: String) {
         require(hostId.isNotBlank()) { "hostId must not be blank" }
-        withAllHistoryPageLocks {
+        withAllHistoryPageLocks(hostId) {
+            historyEpochRecoveryGate.invalidate(hostId)
+            blobStore.invalidateNamedDecoded(hostId, HISTORY_EPOCH_METADATA_KIND, HISTORY_EPOCH_METADATA_NAME)
+            historyEpochFailClosedEpochs.remove(hostId)
             database.withTransaction {
                 database.dshWorkspaceSummaryDao().deleteForHost(hostId)
                 database.dshSessionSummaryDao().deleteForHost(hostId)
@@ -2230,6 +3718,12 @@ class DshSessionCacheRepository private constructor(
     private companion object {
         const val CACHE_DIRECTORY = "dsh-session-cache"
         const val LATEST_PAGE = "latest"
+        const val LEGACY_HISTORY_EPOCH = "legacy"
+        const val HISTORY_EPOCH_METADATA_KIND = "history-epoch-state"
+        const val HISTORY_EPOCH_METADATA_NAME = "active"
+        const val HISTORY_EPOCH_METADATA_VERSION = 3
+        const val HISTORY_EPOCH_MARKER_SESSION_ID = ""
+        const val HISTORY_EPOCH_MARKER_VERSION = Long.MIN_VALUE + 17L
     }
 }
 
@@ -2285,7 +3779,19 @@ private fun compactHistoryPreviewValue(value: Any?, textLimit: Int, depth: Int):
     } else {
         JSONObject().apply {
             previewFieldNames(value).forEach { key ->
-                put(key, compactHistoryPreviewValue(value.opt(key), textLimit, depth + 1))
+                val child = value.opt(key)
+                val compact = if (key in HISTORY_PREVIEW_DETAIL_REFERENCE_FIELDS && child is JSONObject) {
+                    // References are addresses, not prose: truncating their strings or dropping
+                    // version/field/epoch makes an otherwise visible tool card impossible to open.
+                    JSONObject().apply {
+                        listOf("seq", "version", "field", "historyEpoch").forEach { field ->
+                            if (child.has(field)) put(field, child.opt(field))
+                        }
+                    }
+                } else {
+                    compactHistoryPreviewValue(child, textLimit, depth + 1)
+                }
+                put(key, compact)
             }
         }
     }
@@ -2377,6 +3883,7 @@ private fun encodeHistoryRepairStaging(staging: DshHistoryRepairStaging): ByteAr
     .put("sessionId", staging.owner.sessionId)
     .put("expectedRevision", staging.expectedRevision)
     .put("attemptId", staging.attemptId)
+    .put("historyEpoch", staging.historyEpoch)
     .put(
         "pages",
         JSONArray().apply {
@@ -2407,6 +3914,7 @@ private fun decodeHistoryRepairStaging(owner: DshHistoryOwner, bytes: ByteArray)
         ?: throw IllegalArgumentException("history repair staging revision is missing")
     val attemptId = root.optString("attemptId").takeIf { it.isNotBlank() }
         ?: throw IllegalArgumentException("history repair staging attempt is missing")
+    val historyEpoch = root.optString("historyEpoch").takeIf { it.isNotBlank() } ?: "legacy"
     val pages = root.getJSONArray("pages")
     require(pages.length() <= HISTORY_REPAIR_MAX_PAGES) { "history repair staging has too many pages" }
     val stagedPages = buildList {
@@ -2432,7 +3940,13 @@ private fun decodeHistoryRepairStaging(owner: DshHistoryOwner, bytes: ByteArray)
             )
         }
     }
-    return DshHistoryRepairStaging(owner, revision, attemptId, stagedPages)
+    return DshHistoryRepairStaging(
+        owner = owner,
+        expectedRevision = revision,
+        attemptId = attemptId,
+        pages = stagedPages,
+        historyEpoch = historyEpoch,
+    )
 }
 
 private const val HISTORY_PREVIEW_FORMAT = 1
@@ -2459,6 +3973,7 @@ private const val HISTORY_PREVIEW_COMPACTION_ATTEMPTS = 4
 private const val HISTORY_PREVIEW_MAX_JSON_DEPTH = 6
 private const val HISTORY_PREVIEW_MAX_ARRAY_ITEMS = 16
 private const val HISTORY_PREVIEW_MAX_OBJECT_FIELDS = 32
+private val HISTORY_PREVIEW_DETAIL_REFERENCE_FIELDS = setOf("detailRef", "detailsRef")
 private val CANONICAL_SEGMENT_PAGE_KEY = Regex("segment:(\\d+):(\\d+)")
 private val HISTORY_PREVIEW_FIELD_ORDER = listOf(
     "type", "eventType", "kind", "seq", "sequence", "eventSeq", "time", "id", "messageId", "message_id",

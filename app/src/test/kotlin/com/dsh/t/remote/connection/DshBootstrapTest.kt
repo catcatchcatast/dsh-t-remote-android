@@ -19,6 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito
 import org.robolectric.RobolectricTestRunner
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
@@ -75,18 +76,75 @@ class DshBootstrapTest {
     }
 
     @Test
-    fun commandCompletionOwnsConnectionAgainstLateTimeout() = runBlocking {
+    fun quickCompletionCannotRaceTimeoutRegistration() = runBlocking {
         repeat(100) {
             val closed = AtomicBoolean(false)
-            SshCommandTimeoutRunner.run(
-                timeoutMillis = 100L,
-                onClose = { closed.set(true) },
-            ) {
-                Unit
-            }
-            Thread.sleep(110L)
+            assertEquals(
+                Unit,
+                SshCommandTimeoutRunner.run(
+                    timeoutMillis = 5_000L,
+                    onClose = { closed.set(true) },
+                    operation = {},
+                ),
+            )
             assertFalse(closed.get())
         }
+    }
+
+    @Test
+    fun commandTimeoutClosesResourcesAndInterruptsOperation() = runBlocking {
+        val closed = AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+
+        val result = runCatching {
+            SshCommandTimeoutRunner.run(
+                // This checks interruption of a running command, not thread startup within 25ms.
+                timeoutMillis = 5_000L,
+                onClose = { closed.set(true) },
+            ) {
+                entered.countDown()
+                try {
+                    CountDownLatch(1).await()
+                } finally {
+                    exited.countDown()
+                }
+            }
+        }
+
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        assertTrue(exited.await(5, TimeUnit.SECONDS))
+        assertTrue(closed.get())
+        assertTrue(result.exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun operationFailureDoesNotCloseConnectionOwnedByCaller() = runBlocking {
+        val closed = AtomicBoolean(false)
+
+        val result = runCatching {
+            SshCommandTimeoutRunner.run(
+                timeoutMillis = 5_000L,
+                onClose = { closed.set(true) },
+            ) {
+                throw IllegalStateException("operation failed")
+            }
+        }
+
+        assertTrue(result.exceptionOrNull() is IllegalStateException)
+        assertFalse(closed.get())
+    }
+
+    @Test
+    fun commandCompletionOwnsConnectionAgainstLateTimeout() = runBlocking {
+        val closed = AtomicBoolean(false)
+        SshCommandTimeoutRunner.run(
+            timeoutMillis = 1_000L,
+            onClose = { closed.set(true) },
+            operation = {},
+        )
+        Thread.sleep(1_100L)
+        assertFalse(closed.get())
     }
 
     @Test
@@ -169,7 +227,5 @@ class DshBootstrapTest {
         }
     }
 
-    private fun validJson(port: Int = 3080): String =
-        "{\"version\":1,\"port\":$port,\"pid\":42,\"instanceId\":\"instance-1\",\"authenticatedRootUrl\":\"https://remote.example:3080/?token=launch-token\"}"
-
+    private fun validJson(port: Int = 3080): String = "{\"version\":1,\"port\":$port,\"pid\":42,\"instanceId\":\"instance-1\",\"authenticatedRootUrl\":\"https://remote.example:3080/?token=launch-token\"}"
 }

@@ -7,6 +7,7 @@
 
 package com.dsh.t.remote.ui
 
+
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.Immutable
@@ -29,10 +30,12 @@ import com.dsh.t.remote.data.DshUiSnapshot
 import com.dsh.t.remote.data.HISTORY_CACHE_LATEST_EVENT_LIMIT
 import com.dsh.t.remote.data.HISTORY_CACHE_SEGMENT_SIZE
 import com.dsh.t.remote.data.HISTORY_PREVIEW_EVENT_LIMIT
+import com.dsh.t.remote.data.HistoryPreviewReadMetric
 import com.dsh.t.remote.data.HostDiagnosticEntity
 import com.dsh.t.remote.data.HostDiagnosticKind
 import com.dsh.t.remote.data.HostDiagnosticRepository
 import com.dsh.t.remote.data.decodeHistoryEntriesJson
+import com.dsh.t.remote.data.historyToolReferenceCounts
 import com.dsh.t.remote.diagnostics.HostDiagnostics
 import com.dsh.t.remote.diagnostics.SafeDiagnosticLog
 import com.dsh.t.remote.dsh.DshQueuedItem
@@ -54,10 +57,12 @@ import com.dsh.t.remote.filetransfer.DshImageIntakePolicy
 import com.dsh.t.remote.model.DshAgentPreset
 import com.dsh.t.remote.model.DshApiError
 import com.dsh.t.remote.model.DshApiResult
+import com.dsh.t.remote.model.DshAssistantStreamBaseline
 import com.dsh.t.remote.model.DshContentBlock
 import com.dsh.t.remote.model.DshDirectoryEntry
 import com.dsh.t.remote.model.DshDirectoryListing
 import com.dsh.t.remote.model.DshGoalRef
+import com.dsh.t.remote.model.DshHistoryEntry
 import com.dsh.t.remote.model.DshModelOption
 import com.dsh.t.remote.model.DshModelSelection
 import com.dsh.t.remote.model.DshPromptPart
@@ -77,6 +82,7 @@ import com.dsh.t.remote.model.HostRpcRef
 import com.dsh.t.remote.notification.DshNotificationRouter
 import com.dsh.t.remote.runtime.AppliedSessionUpdate
 import com.dsh.t.remote.runtime.HostRuntimeRegistry
+import com.dsh.t.remote.runtime.NativeAssistantStreamEvent
 import com.dsh.t.remote.runtime.NativeHostRuntimeSnapshot
 import com.dsh.t.remote.runtime.NativeSessionEvent
 import com.dsh.t.remote.runtime.NativeSessionWatermark
@@ -92,6 +98,8 @@ import com.dsh.t.remote.runtime.isContiguous
 import com.dsh.t.remote.runtime.isHistoryCacheTrusted
 import com.dsh.t.remote.runtime.previousCachedHistorySegment
 import com.dsh.t.remote.runtime.usesLegacyVisibleSync
+import com.dsh.t.remote.ui.conversation.AssistantStreamPresentationKey
+import com.dsh.t.remote.ui.conversation.AssistantStreamPresentationSlot
 import com.dsh.t.remote.ui.conversation.ConversationHistoryAccumulator
 import com.dsh.t.remote.ui.conversation.ConversationHistoryParser
 import com.dsh.t.remote.ui.conversation.ConversationItem
@@ -114,6 +122,7 @@ import com.trilead.ssh2.crypto.fingerprint.KeyFingerprint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -171,6 +180,130 @@ data class HostProjectData(
     val archivedSessionIds: Set<String> = emptySet(),
     val fromEncryptedCache: Boolean = false,
 )
+
+internal data class DshCachedHostSnapshot(
+    val workspaces: List<CachedWorkspaceSummary>,
+    val sessions: List<CachedSessionSummary>,
+) {
+    fun deltaFrom(durable: DshCachedHostSnapshot?): DshCachedHostSnapshot {
+        if (durable == null) return this
+        val durableWorkspaces = durable.workspaces.associateBy { it.hostId to it.workspaceId }
+        val durableSessions = durable.sessions.associateBy { it.hostId to it.sessionId }
+        return copy(
+            workspaces = workspaces.filter { current ->
+                durableWorkspaces[current.hostId to current.workspaceId]?.sameContentAs(current) != true
+            },
+            sessions = sessions.filter { current ->
+                durableSessions[current.hostId to current.sessionId]?.sameContentAs(current) != true
+            },
+        )
+    }
+
+    fun merge(next: DshCachedHostSnapshot): DshCachedHostSnapshot {
+        val mergedWorkspaces = workspaces.associateBy { it.hostId to it.workspaceId }.toMutableMap()
+        next.workspaces.forEach { mergedWorkspaces[it.hostId to it.workspaceId] = it }
+        val mergedSessions = sessions.associateBy { it.hostId to it.sessionId }.toMutableMap()
+        next.sessions.forEach { mergedSessions[it.hostId to it.sessionId] = it }
+        return DshCachedHostSnapshot(mergedWorkspaces.values.toList(), mergedSessions.values.toList())
+    }
+}
+
+private fun CachedWorkspaceSummary.sameContentAs(other: CachedWorkspaceSummary): Boolean = hostId == other.hostId &&
+    workspaceId == other.workspaceId &&
+    title == other.title &&
+    path == other.path &&
+    sessionIds == other.sessionIds &&
+    createdAt == other.createdAt &&
+    updatedAt == other.updatedAt &&
+    rawJson == other.rawJson
+
+private fun CachedSessionSummary.sameContentAs(other: CachedSessionSummary): Boolean = hostId == other.hostId &&
+    sessionId == other.sessionId &&
+    workspaceId == other.workspaceId &&
+    title == other.title &&
+    updatedAt == other.updatedAt &&
+    running == other.running &&
+    blank == other.blank &&
+    archived == other.archived &&
+    parentSessionId == other.parentSessionId &&
+    cwd == other.cwd &&
+    agentPreset == other.agentPreset &&
+    rawJson == other.rawJson
+
+/** Serializes one Host's summary writes while retaining only the newest pending snapshot. */
+internal class DshHostCacheWriteScheduler(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher,
+    private val persist: suspend (DshCachedHostSnapshot) -> Unit,
+    private val onFailure: (Throwable) -> Unit = {},
+) {
+    private val lock = Any()
+    private var pending: DshCachedHostSnapshot? = null
+    private var durable: DshCachedHostSnapshot? = null
+    private var worker: Job? = null
+    private var closed = false
+
+    fun submit(snapshot: DshCachedHostSnapshot) {
+        synchronized(lock) {
+            if (closed) return
+            pending = snapshot
+            startWorkerLocked()
+        }
+    }
+
+    fun close() {
+        synchronized(lock) {
+            closed = true
+            pending = null
+            worker?.cancel()
+            worker = null
+        }
+    }
+
+    private fun startWorkerLocked() {
+        if (!closed && worker?.isActive != true) {
+            worker = scope.launch(dispatcher) { drain() }
+        }
+    }
+
+    private suspend fun drain() {
+        while (true) {
+            val next = synchronized(lock) {
+                pending?.also { pending = null } ?: run {
+                    worker = null
+                    return
+                }
+            }
+            val delta = synchronized(lock) { next.deltaFrom(durable) }
+            if (durable != null && delta.workspaces.isEmpty() && delta.sessions.isEmpty()) continue
+            try {
+                persist(delta)
+            } catch (cancelled: CancellationException) {
+                synchronized(lock) {
+                    durable = null
+                    worker = null
+                    if (!closed && pending == null) pending = next
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                val retryNewer: Boolean
+                synchronized(lock) {
+                    durable = null
+                    val hadPendingSubmission = pending != null
+                    if (pending == null) pending = next
+                    worker = null
+                    // Retry one snapshot already waiting; retain a lone failed snapshot for a
+                    // later submit instead of spinning on a permanently failing write.
+                    retryNewer = hadPendingSubmission
+                    if (retryNewer) startWorkerLocked()
+                }
+                runCatching { onFailure(error) }
+                return
+            }
+            synchronized(lock) { durable = durable?.merge(next) ?: next }
+        }
+    }
+}
 
 data class PendingImageUi(
     val reference: String,
@@ -365,6 +498,7 @@ private class HydratedHistoryWindowAccumulator(
     latestPage: CachedHistoryPageMetadata,
     private val minimumRounds: Int,
 ) {
+    private val latestEntries = latestPage.entries
     private var retained = emptyList<CachedHistoryEntryMetadata>()
 
     init {
@@ -393,7 +527,10 @@ private class HydratedHistoryWindowAccumulator(
         retained = if (userRoundPositions.size < minimumRounds) {
             unique
         } else {
-            unique.drop(userRoundPositions[userRoundPositions.size - minimumRounds])
+            // The bounded latest page is already read. Retain its complete lightweight events
+            // so an older compact preview cannot survive with a missing tool/body reference
+            // merely because it precedes the minimum three user rounds.
+            uniqueCachedHistoryEntries(latestEntries + unique.drop(userRoundPositions[userRoundPositions.size - minimumRounds]))
         }
     }
 }
@@ -1094,6 +1231,8 @@ class DshHomeViewModel @Inject constructor(
     override fun onCleared() {
         historyFirstFrameMeasurements.clear()
         activeHistoryFirstFrameKeys.clear()
+        cacheWriters.values.forEach(DshHostCacheWriteScheduler::close)
+        cacheWriters.clear()
         toolDetails.close()
         super.onCleared()
     }
@@ -1119,6 +1258,9 @@ class DshHomeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, DshHomeUiState().toTerminalSummaryUiState())
 
     private val history = mutableMapOf<DshSessionRef, ConversationHistoryAccumulator>()
+
+    /** Cursorless official assistant output, intentionally separate from durable [history]. */
+    private val assistantStreamPresentation = AssistantStreamPresentationSlot()
     private val historyPreviews = mutableMapOf<DshSessionRef, ConversationHistoryAccumulator>()
     private val historyPrewarmJobs = mutableMapOf<HostId, Job>()
     private val retainedSessionUi = mutableMapOf<DshSessionRef, RetainedSessionUi>()
@@ -1171,6 +1313,8 @@ class DshHomeViewModel @Inject constructor(
     private val blanksPendingArchiveProjection = mutableSetOf<DshSessionRef>()
     private val blankCleanupGenerations = mutableMapOf<HostId, Long>()
     private val hostConnectionPermits = Semaphore(HOST_CONNECTION_CONCURRENCY)
+    private val cacheWriters = mutableMapOf<HostId, DshHostCacheWriteScheduler>()
+    private var observedHostIds: Set<HostId>? = null
 
     init {
         sessionSync.start()
@@ -1219,6 +1363,11 @@ class DshHomeViewModel @Inject constructor(
                 }
             }
             hostRepository.observeHosts().collect { hosts ->
+                val hostIds = hosts.mapTo(mutableSetOf()) { HostId(it.id.toString()) }
+                observedHostIds = hostIds
+                (cacheWriters.keys - hostIds).forEach { hostId ->
+                    cacheWriters.remove(hostId)?.close()
+                }
                 val current = _uiState.value.selectedHostId
                 val valid = current?.value?.toLongOrNull()?.let { id -> hosts.any { it.id == id } } == true
                 val selected = if (valid) current else hosts.firstOrNull()?.let { HostId(it.id.toString()) }
@@ -1232,6 +1381,9 @@ class DshHomeViewModel @Inject constructor(
         }
         viewModelScope.launch {
             runtimes.sessionEvents.collect(::applySessionEvent)
+        }
+        viewModelScope.launch {
+            runtimes.assistantStreamEvents.collect(::applyAssistantStreamEvent)
         }
         viewModelScope.launch {
             sessionSync.appliedUpdates.collect(::applyAppliedSessionUpdate)
@@ -1327,9 +1479,11 @@ class DshHomeViewModel @Inject constructor(
                     selectedRuntimeGeneration != (selected to selectedRuntime.generation)
                 ) {
                     selectedRuntimeGeneration = selected to selectedRuntime.generation
+                    assistantStreamPresentation.clear()
                     _uiState.update { current ->
                         if (current.selectedSession == selected) {
                             current.copy(
+                                conversation = conversationWithOptimistic(selected),
                                 imageIntake = null,
                                 imageIntakeStatus = DshImageIntakeStatus.LOADING,
                                 imageIntakeGeneration = null,
@@ -1753,6 +1907,7 @@ class DshHomeViewModel @Inject constructor(
 
     fun selectSession(ref: DshSessionRef, knownBlank: Boolean = false) {
         historyJob?.cancel()
+        assistantStreamPresentation.clear()
         val loadEpoch = ++historyLoadEpoch
         beginHistoryFirstFrameMeasurement(ref, loadEpoch)
         cancelDeltaSyncs()
@@ -1857,6 +2012,7 @@ class DshHomeViewModel @Inject constructor(
         fileUploadJob?.cancel()
         cancelDeltaSyncs()
         selectedRuntimeGeneration = null
+        assistantStreamPresentation.clear()
         val current = _uiState.value
         current.selectedSession?.let { ref ->
             retainedSessionUi[ref] = RetainedSessionUi(current.imageLimits, current.imageIntake, current.sessionProjection)
@@ -1886,6 +2042,7 @@ class DshHomeViewModel @Inject constructor(
                         .firstOrNull { it.ref == childRef }
                         ?: return@launch showError("子 Agent 已不可用")
                     historyJob?.cancel()
+                    assistantStreamPresentation.clear()
                     val loadEpoch = ++historyLoadEpoch
                     beginHistoryFirstFrameMeasurement(child.ref, loadEpoch)
                     _uiState.update {
@@ -3272,6 +3429,11 @@ class DshHomeViewModel @Inject constructor(
                 }
             }
             val cursor = beforeSeq?.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt()
+            // Bind the cache namespace before the network request. A history epoch replacement
+            // that finishes while this request is in flight must reject this late result rather
+            // than letting it write into the new namespace.
+            val historyRequestEpoch = captureHistoryEpochLease(ref)
+            val historyRequestGeneration = _uiState.value.runtimes[ref.hostId]?.generation
             val result = if (isSubagent) {
                 runtimes.subagentHistory(state.subagentParent, ref, state.subagentMode, cursor)
                     .let { response ->
@@ -3286,6 +3448,21 @@ class DshHomeViewModel @Inject constructor(
             when (result) {
                 is DshApiResult.Success -> if (isCurrentLoad()) {
                     accumulator.appendPage(result.value)
+                    val currentGeneration = _uiState.value.runtimes[ref.hostId]?.generation
+                    if (
+                        !isSubagent &&
+                        historyRequestGeneration != null &&
+                        historyRequestGeneration == currentGeneration
+                    ) {
+                        currentGeneration?.let { generation ->
+                            adoptAssistantStreamBaseline(
+                                ref = ref,
+                                generation = generation,
+                                historyEpoch = result.value.historyEpoch,
+                                historyBaseline = result.value.assistantStream,
+                            )
+                        }
+                    }
                     reconcileOptimisticMessages(ref, accumulator.items(), directEvent = false)
                     val (imageLimits, sessionProjection) = withContext(dispatchers.default) {
                         parseImageLimits(result.value.projectionsJson) to
@@ -3310,7 +3487,7 @@ class DshHomeViewModel @Inject constructor(
                             error = null,
                         )
                     }
-                    cacheHistory(ref, cursor, result.value)
+                    cacheHistory(ref, cursor, result.value, historyRequestEpoch)
                 }
 
                 is DshApiResult.Failure -> if (isCurrentLoad()) {
@@ -3336,6 +3513,80 @@ class DshHomeViewModel @Inject constructor(
         }
     }
 
+    /** Installs only an epoch-bound history baseline for the currently visible runtime generation. */
+    private fun adoptAssistantStreamBaseline(
+        ref: DshSessionRef,
+        generation: Long,
+        historyEpoch: String?,
+        historyBaseline: DshAssistantStreamBaseline?,
+    ) {
+        if (historyEpoch.isNullOrBlank()) return
+        val state = _uiState.value
+        if (
+            state.selectedSession != ref ||
+            state.runtimes[ref.hostId]?.generation != generation
+        ) {
+            return
+        }
+        val key = AssistantStreamPresentationKey(ref, generation, historyEpoch)
+        val overlay = assistantStreamPresentation.install(key)
+        historyBaseline?.let(overlay::replaceBaseline)
+        // The registry receives mux frames independently. Its latest same-generation snapshot
+        // wins over a history response that completed after those frames.
+        runtimes.assistantStreamBaseline(ref, generation, historyEpoch)?.let(overlay::replaceBaseline)
+        overlay.acceptDurables(history[ref]?.historyEntries().orEmpty())
+    }
+
+    private fun applyAssistantStreamEvent(event: NativeAssistantStreamEvent) {
+        val state = _uiState.value
+        if (state.selectedSession != event.ref) return
+        if (state.runtimes[event.ref.hostId]?.generation != event.generation) return
+        val key = AssistantStreamPresentationKey(event.ref, event.generation, event.historyEpoch)
+        val overlay = assistantStreamPresentation.current(key)
+        if (overlay == null) {
+            // A different epoch from the same runtime invalidates the old transient presentation;
+            // a current history read will install the matching replacement baseline.
+            val installed = assistantStreamPresentation.installedKey()
+            if (installed?.ref == event.ref && installed.generation == event.generation) {
+                assistantStreamPresentation.clear()
+                _uiState.update { current ->
+                    if (current.selectedSession == event.ref) {
+                        current.copy(conversation = conversationWithOptimistic(event.ref))
+                    } else {
+                        current
+                    }
+                }
+            }
+            return
+        }
+        if (!overlay.acceptFrame(event.frame)) return
+        _uiState.update { current ->
+            if (
+                current.selectedSession == event.ref &&
+                current.runtimes[event.ref.hostId]?.generation == event.generation &&
+                assistantStreamPresentation.current(key) === overlay
+            ) {
+                current.copy(conversation = conversationWithOptimistic(event.ref))
+            } else {
+                current
+            }
+        }
+    }
+
+    /** Durable rows remain owned by the normal accumulator; this only folds their visual handoff. */
+    private fun observeAssistantStreamDurables(
+        ref: DshSessionRef,
+        entries: Iterable<com.dsh.t.remote.model.DshHistoryEntry>,
+    ) {
+        val state = _uiState.value
+        if (state.selectedSession != ref) return
+        val generation = state.runtimes[ref.hostId]?.generation ?: return
+        val key = assistantStreamPresentation.installedKey()
+            ?.takeIf { it.ref == ref && it.generation == generation }
+            ?: return
+        assistantStreamPresentation.current(key)?.acceptDurables(entries)
+    }
+
     private fun applySessionEvent(event: NativeSessionEvent) {
         val state = _uiState.value
         if (!state.sessionSyncPlugins[event.ref.hostId]?.phase.usesLegacyVisibleSync()) return
@@ -3343,7 +3594,12 @@ class DshHomeViewModel @Inject constructor(
         if (state.runtimes[event.ref.hostId]?.generation != event.generation) return
         val accumulator = history.getOrPut(event.ref, ::ConversationHistoryAccumulator)
         when (val result = accumulator.appendLive(event.entry)) {
-            is LiveAppendResult.Applied -> publishAppliedEntries(event.ref, listOf(event.entry), directEvent = true)
+            is LiveAppendResult.Applied -> publishAppliedEntries(
+                event.ref,
+                listOf(event.entry),
+                directEvent = true,
+                expectedHistoryEpoch = event.historyEpoch,
+            )
 
             is LiveAppendResult.Duplicate -> Unit
 
@@ -3404,6 +3660,9 @@ class DshHomeViewModel @Inject constructor(
     ): DshApiError? {
         val acknowledged = accumulator.lastSeq()
             ?: return DshApiError.Protocol("本地会话尚未建立 seq 水位，不能恢复历史")
+        // This recovery may span several pages. Bind its durable cache lease before the first
+        // request so a replacement cannot make a late recovered suffix appear current.
+        val historyRequestEpoch = captureHistoryEpochLease(ref)
         val pages = mutableListOf<com.dsh.t.remote.model.DshSessionHistory>()
         var beforeSeq: Long? = null
         var reachedBoundary = false
@@ -3464,6 +3723,7 @@ class DshHomeViewModel @Inject constructor(
                 LiveAppendResult.MissingSequence -> return DshApiError.Protocol("核心会话历史包含无 seq 事件")
             }
         }
+        observeAssistantStreamDurables(ref, recovered)
         finalReply = drainPendingLiveEvents(ref, generation) || finalReply
         val projectionsJson = pages.firstOrNull()?.projectionsJson
         val projection = projectionsJson?.let(::parseSessionProjection)
@@ -3486,7 +3746,7 @@ class DshHomeViewModel @Inject constructor(
                 )
             }
         }
-        cacheLiveHistory(ref, projectionsJson)
+        cacheLiveHistory(ref, historyRequestEpoch, projectionsJson)
         return null
     }
 
@@ -3500,6 +3760,7 @@ class DshHomeViewModel @Inject constructor(
             val event = pending.remove(expected) ?: break
             if (event.generation != generation) continue
             if (accumulator.appendLive(event.entry) !is LiveAppendResult.Applied) break
+            observeAssistantStreamDurables(ref, listOf(event.entry))
             reconcileOptimisticMessages(
                 ref,
                 ConversationHistoryParser.parse(listOf(event.entry)),
@@ -3516,7 +3777,9 @@ class DshHomeViewModel @Inject constructor(
         entries: List<com.dsh.t.remote.model.DshHistoryEntry>,
         directEvent: Boolean,
         persist: Boolean = true,
+        expectedHistoryEpoch: String? = null,
     ) {
+        observeAssistantStreamDurables(ref, entries)
         entries.forEach { entry ->
             reconcileOptimisticMessages(ref, ConversationHistoryParser.parse(listOf(entry)), directEvent)
         }
@@ -3547,7 +3810,7 @@ class DshHomeViewModel @Inject constructor(
                 )
             }
         }
-        if (persist) cacheLiveHistory(ref)
+        if (persist) cacheLiveHistory(ref, expectedHistoryEpoch)
     }
 
     private fun cancelDeltaSyncs() {
@@ -3576,7 +3839,17 @@ class DshHomeViewModel @Inject constructor(
     }
 
     private fun conversationWithOptimistic(ref: DshSessionRef): List<ConversationItem> {
-        val projected = history[ref]?.items().orEmpty()
+        val durable = history[ref]?.items().orEmpty()
+        val state = _uiState.value
+        val projected = assistantStreamPresentation.installedKey()
+            ?.takeIf { key ->
+                state.selectedSession == ref &&
+                    key.ref == ref &&
+                    key.generation == state.runtimes[ref.hostId]?.generation
+            }
+            ?.let(assistantStreamPresentation::current)
+            ?.mergeInto(durable)
+            ?: durable
         val optimisticMessages = optimisticUserMessages[ref].orEmpty()
         if (optimisticMessages.isEmpty()) return projected
 
@@ -4148,44 +4421,60 @@ class DshHomeViewModel @Inject constructor(
     }
 
     private fun cacheHost(hostId: HostId, data: HostProjectData) {
-        // Summary persistence includes synchronous encryption and fsync after suspended DAO calls.
-        viewModelScope.launch(dispatchers.io) {
-            val workspaceForSession = data.workspaces.flatMap { workspace ->
-                workspace.sessionRefs.map { it.sessionId to workspace.ref.workspaceId }
-            }.toMap()
-            cache.saveWorkspaceSummaries(
-                data.workspaces.map { workspace ->
-                    CachedWorkspaceSummary(
-                        hostId.value,
-                        workspace.ref.workspaceId,
-                        workspace.title,
-                        workspace.path,
-                        workspace.sessionRefs.map { it.sessionId },
-                        workspace.createdAt,
-                        parseTimestamp(workspace.updatedAt),
-                        workspace.rawJson,
+        if (observedHostIds?.contains(hostId) == false) return
+        val workspaceForSession = data.workspaces.flatMap { workspace ->
+            workspace.sessionRefs.map { it.sessionId to workspace.ref.workspaceId }
+        }.toMap()
+        val snapshot = DshCachedHostSnapshot(
+            workspaces = data.workspaces.map { workspace ->
+                CachedWorkspaceSummary(
+                    hostId.value,
+                    workspace.ref.workspaceId,
+                    workspace.title,
+                    workspace.path,
+                    workspace.sessionRefs.map { it.sessionId },
+                    workspace.createdAt,
+                    parseTimestamp(workspace.updatedAt),
+                    workspace.rawJson,
+                )
+            },
+            sessions = data.sessions.map { session ->
+                CachedSessionSummary(
+                    hostId.value,
+                    session.ref.sessionId,
+                    workspaceForSession[session.ref.sessionId],
+                    sessionTreeTitle(session),
+                    session.updatedAt,
+                    session.running,
+                    session.blank,
+                    session.ref.sessionId in data.archivedSessionIds,
+                    session.parentSessionId,
+                    session.cwd,
+                    session.agentPreset,
+                    session.rawJson,
+                )
+            },
+        )
+        cacheWriters.getOrPut(hostId) {
+            DshHostCacheWriteScheduler(
+                scope = viewModelScope,
+                dispatcher = dispatchers.io,
+                persist = { delta ->
+                    // Summary persistence includes synchronous encryption and fsync after suspended DAO calls.
+                    if (delta.workspaces.isNotEmpty()) cache.saveWorkspaceSummaries(delta.workspaces)
+                    if (delta.sessions.isNotEmpty()) cache.saveSessionSummaries(delta.sessions)
+                },
+                onFailure = { error ->
+                    diagnosticLog.record(
+                        category = "cache",
+                        operation = "summary_write",
+                        outcome = "failed",
+                        hostId = hostId.value,
+                        errorClass = error.javaClass.simpleName,
                     )
                 },
             )
-            cache.saveSessionSummaries(
-                data.sessions.map { session ->
-                    CachedSessionSummary(
-                        hostId.value,
-                        session.ref.sessionId,
-                        workspaceForSession[session.ref.sessionId],
-                        sessionTreeTitle(session),
-                        session.updatedAt,
-                        session.running,
-                        session.blank,
-                        session.ref.sessionId in data.archivedSessionIds,
-                        session.parentSessionId,
-                        session.cwd,
-                        session.agentPreset,
-                        session.rawJson,
-                    )
-                },
-            )
-        }
+        }.submit(snapshot)
     }
 
     private fun prewarmHistoryPreviews(hostId: HostId, data: HostProjectData) {
@@ -4268,7 +4557,12 @@ class DshHomeViewModel @Inject constructor(
         }
     }
 
-    private fun cacheHistory(ref: DshSessionRef, beforeSeq: Int?, page: com.dsh.t.remote.model.DshSessionHistory) {
+    private fun cacheHistory(
+        ref: DshSessionRef,
+        beforeSeq: Int?,
+        page: com.dsh.t.remote.model.DshSessionHistory,
+        expectedHistoryEpoch: String?,
+    ) {
         viewModelScope.launch {
             historyCacheMutex.withLock {
                 if (beforeSeq == null) {
@@ -4284,6 +4578,7 @@ class DshHomeViewModel @Inject constructor(
                                 projectionsJson = page.projectionsJson,
                                 mergeWithLatest = history[ref]?.hasServerBaseline() != true,
                             ),
+                            expectedHistoryEpoch = expectedHistoryEpoch,
                         )
                     }
                     if (!persisted) {
@@ -4320,6 +4615,7 @@ class DshHomeViewModel @Inject constructor(
                                 entriesJson,
                                 page.projectionsJson,
                             ),
+                            expectedHistoryEpoch = expectedHistoryEpoch,
                         )
                     }
                     if (!persisted) {
@@ -4340,10 +4636,17 @@ class DshHomeViewModel @Inject constructor(
         }
     }
 
-    private fun cacheLiveHistory(ref: DshSessionRef, projectionsJson: String? = null) {
+    private fun cacheLiveHistory(
+        ref: DshSessionRef,
+        expectedHistoryEpoch: String?,
+        projectionsJson: String? = null,
+    ) {
         if (_uiState.value.sessionSyncPlugins[ref.hostId]?.phase == SessionSyncPluginPhase.AVAILABLE) return
         liveHistoryCacheJob?.cancel()
         liveHistoryCacheJob = viewModelScope.launch {
+            // This lease comes from the source event or the request that recovered it. Never
+            // replace it by rereading the active epoch after the debounce: that would admit an
+            // old suffix into a newly replaced namespace.
             delay(LIVE_HISTORY_CACHE_DEBOUNCE_MILLIS)
             val accumulator = history[ref] ?: return@launch
             val liveTail = withContext(dispatchers.default) {
@@ -4363,6 +4666,7 @@ class DshHomeViewModel @Inject constructor(
                             projectionsJson = projectionsJson,
                             mergeWithLatest = true,
                         ),
+                        expectedHistoryEpoch = expectedHistoryEpoch,
                     )
                 }
                 if (!persisted) {
@@ -4382,6 +4686,15 @@ class DshHomeViewModel @Inject constructor(
         }
     }
 
+    /** A missing lease is safe only for a legacy namespace; non-legacy writes then fail closed. */
+    private suspend fun captureHistoryEpochLease(ref: DshSessionRef): String? = try {
+        withContext(dispatchers.io) { cache.activeHistoryEpoch(ref.hostId.value) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
     /**
      * The first-screen path reads just the independently encrypted preview file. It intentionally
      * does not inspect Room, old body blobs, headers, models, drafts, attachments, or the network.
@@ -4392,7 +4705,12 @@ class DshHomeViewModel @Inject constructor(
     ): CachedHistoryPreview? {
         val readStartedAt = System.nanoTime()
         val preview = withContext(dispatchers.io) {
-            cache.readHistoryPreview(ref.hostId.value, ref.sessionId)
+            if (tracePreview) recordPreviewStage(ref, "preview_io_dispatch", readStartedAt)
+            cache.readHistoryPreview(
+                hostId = ref.hostId.value,
+                sessionId = ref.sessionId,
+                onStage = if (tracePreview) { stage -> recordPreviewReadStage(ref, stage) } else null,
+            )
         }
         if (tracePreview) recordPreviewStage(ref, "preview_read", readStartedAt, preview?.let { 1 } ?: 0)
         preview ?: return null
@@ -4400,7 +4718,10 @@ class DshHomeViewModel @Inject constructor(
         val entries = withContext(dispatchers.default) {
             decodeHistoryEntriesJson(preview.entriesJson).takeLast(HISTORY_PREVIEW_EVENT_LIMIT)
         }
-        if (tracePreview) recordPreviewStage(ref, "preview_decode", decodeStartedAt, entries.size)
+        if (tracePreview) {
+            recordPreviewStage(ref, "preview_decode", decodeStartedAt, entries.size)
+            recordToolReferenceCounts(ref, entries, preview = true)
+        }
         return CachedHistoryPreview(preview, entries)
     }
 
@@ -4417,6 +4738,7 @@ class DshHomeViewModel @Inject constructor(
                 tailLimit = HISTORY_CACHE_LATEST_EVENT_LIMIT,
             )
             val entries = latestPage.entries.map { it.entry }
+            recordToolReferenceCounts(ref, entries, preview = false)
             CachedHistoryTail(
                 latestEntries = entries,
                 latestPage = latestPage,
@@ -4424,6 +4746,15 @@ class DshHomeViewModel @Inject constructor(
                 projectionsJson = snapshot.page.projectionsJson,
             )
         }
+    }
+
+    /** First-screen diagnostics only; background prewarming must not flood the log. */
+    private suspend fun recordToolReferenceCounts(ref: DshSessionRef, entries: List<DshHistoryEntry>, preview: Boolean) {
+        val startedAt = System.nanoTime()
+        val counts = withContext(dispatchers.default) { historyToolReferenceCounts(entries) }
+        recordPreviewStage(ref, if (preview) "preview_tool_nodes" else "tail_tool_nodes", startedAt, counts.tools)
+        recordPreviewStage(ref, if (preview) "preview_tool_refs" else "tail_tool_refs", startedAt, counts.references)
+        if (counts.incomplete) recordPreviewStage(ref, "tool_ref_probe_incomplete", startedAt, 1)
     }
 
     /** First-screen diagnostics only; background prewarming must not flood the log. */
@@ -4437,6 +4768,20 @@ class DshHomeViewModel @Inject constructor(
             phase = phase,
             durationMs = elapsedMillis(startedAt),
             count = count,
+        )
+    }
+
+    /** Repository stages are bounded timing categories and contain no history-derived content. */
+    private fun recordPreviewReadStage(ref: DshSessionRef, stage: HistoryPreviewReadMetric) {
+        diagnosticLog.record(
+            category = "cache",
+            operation = "history_preview",
+            outcome = "success",
+            hostId = ref.hostId.value,
+            sessionId = ref.sessionId,
+            phase = stage.phase.diagnosticPhase,
+            durationMs = stage.durationMs,
+            reasonCode = stage.reasonCode,
         )
     }
 

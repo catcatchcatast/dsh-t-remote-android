@@ -62,6 +62,7 @@ import com.dsh.t.remote.model.DshWorkspaceList
 import com.dsh.t.remote.model.DshWorkspaceOrder
 import com.dsh.t.remote.model.DshWorkspaceRef
 import com.dsh.t.remote.model.HostId
+import com.dsh.t.remote.model.V3_GLOBAL_CONTROL_EVENT_TYPES
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
@@ -82,12 +83,10 @@ private const val MOBILE_SESSION_V3_DELTA_PATH = "$MOBILE_SESSION_V3_BASE_PATH/d
 private const val MOBILE_SESSION_V3_HISTORY_PATH = "$MOBILE_SESSION_V3_BASE_PATH/history"
 private const val MOBILE_SESSION_V3_EVENTS_PATH = "$MOBILE_SESSION_V3_BASE_PATH/events"
 private const val MOBILE_SESSION_V3_DETAILS_PATH = "$MOBILE_SESSION_V3_BASE_PATH/details"
-private const val MOBILE_SESSION_V3_MAX_DETAIL_BYTES = 64 * 1024
-private val V3_GLOBAL_CONTROL_EVENT_TYPES = setOf(
-    "control/stream-error",
-    "control/stream-overflow",
-)
 
+private const val MOBILE_SESSION_V3_HISTORY_EPOCH_HEADER = "x-dsh-history-epoch"
+
+private const val MOBILE_SESSION_V3_MAX_DETAIL_BYTES = 64 * 1024
 /**
  * Transport-injected DSH client. It deliberately has no HTTP implementation dependency: Android
  * can supply OkHttp/Cronet later, while tests use a recording fake.
@@ -254,21 +253,36 @@ class DshMobileApiClient(
             is DshApiResult.Failure -> return result
             is DshApiResult.Success -> result
         }
-        return decodeV3(raw.value, ::decodeV3Description)
+        return decodeV3(raw.value, decoder = ::decodeV3Description)
     }
 
-    override suspend fun sessionSyncV3Snapshot(): DshApiResult<DshSessionSyncV3Snapshot> {
-        val raw = when (val result = v3PostRaw("mobile.v3.snapshot", MOBILE_SESSION_V3_SNAPSHOT_PATH, JSONObject().toString())) {
+    override suspend fun sessionSyncV3Snapshot(
+        expectedHistoryEpoch: String?,
+    ): DshApiResult<DshSessionSyncV3Snapshot> {
+        val raw = when (
+            val result = v3PostRaw(
+                "mobile.v3.snapshot",
+                MOBILE_SESSION_V3_SNAPSHOT_PATH,
+                JSONObject().toString(),
+                expectedHistoryEpoch,
+            )
+        ) {
             is DshApiResult.Failure -> return result
             is DshApiResult.Success -> result
         }
-        return decodeV3(raw.value) { value -> decodeV3Snapshot(value, hostId) }
+        return decodeV3(
+            raw = raw.value,
+            expectedHistoryEpoch = expectedHistoryEpoch,
+            decoder = { value -> decodeV3Snapshot(value, hostId) },
+            historyEpochOf = { it.historyEpoch },
+        )
     }
 
     override suspend fun sessionSyncV3Delta(
         session: DshSessionRef,
         afterSeq: Long,
         maxEvents: Int?,
+        expectedHistoryEpoch: String?,
     ): DshApiResult<DshSessionSyncV3Delta> {
         verifySession(session)?.let { return it }
         if (afterSeq < -1L) return errorResult(DshApiError.Protocol("afterSeq must be at least -1"))
@@ -278,17 +292,30 @@ class DshMobileApiClient(
         val payload = linkedMapOf<String, Any?>("sessionId" to session.sessionId, "afterSeq" to afterSeq).apply {
             maxEvents?.let { put("maxEvents", it) }
         }
-        val raw = when (val result = v3PostRaw("mobile.v3.delta", MOBILE_SESSION_V3_DELTA_PATH, jsonObject(payload).toString())) {
+        val raw = when (
+            val result = v3PostRaw(
+                "mobile.v3.delta",
+                MOBILE_SESSION_V3_DELTA_PATH,
+                jsonObject(payload).toString(),
+                expectedHistoryEpoch,
+            )
+        ) {
             is DshApiResult.Failure -> return result
             is DshApiResult.Success -> result
         }
-        return decodeV3(raw.value) { value -> decodeV3Delta(value, session.sessionId) }
+        return decodeV3(
+            raw = raw.value,
+            expectedHistoryEpoch = expectedHistoryEpoch,
+            decoder = { value -> decodeV3Delta(value, session.sessionId) },
+            historyEpochOf = { it.historyEpoch },
+        )
     }
 
     override suspend fun sessionSyncV3History(
         session: DshSessionRef,
         beforeSeq: Long?,
         maxMessages: Int?,
+        expectedHistoryEpoch: String?,
     ): DshApiResult<DshSessionSyncV3HistoryPage> {
         verifySession(session)?.let { return it }
         if (beforeSeq != null && beforeSeq < 0L) return errorResult(DshApiError.Protocol("beforeSeq must be non-negative"))
@@ -299,16 +326,29 @@ class DshMobileApiClient(
             beforeSeq?.let { put("beforeSeq", it) }
             maxMessages?.let { put("maxMessages", it) }
         }
-        val raw = when (val result = v3PostRaw("mobile.v3.history", MOBILE_SESSION_V3_HISTORY_PATH, jsonObject(payload).toString())) {
+        val raw = when (
+            val result = v3PostRaw(
+                "mobile.v3.history",
+                MOBILE_SESSION_V3_HISTORY_PATH,
+                jsonObject(payload).toString(),
+                expectedHistoryEpoch,
+            )
+        ) {
             is DshApiResult.Failure -> return result
             is DshApiResult.Success -> result
         }
-        return decodeV3(raw.value) { value -> decodeV3History(value, session.sessionId) }
+        return decodeV3(
+            raw = raw.value,
+            expectedHistoryEpoch = expectedHistoryEpoch,
+            decoder = { value -> decodeV3History(value, session.sessionId) },
+            historyEpochOf = { it.historyEpoch },
+        )
     }
 
     override fun sessionSyncV3Events(
         session: DshSessionRef?,
         sinceSeq: Long?,
+        expectedHistoryEpoch: String?,
     ): Flow<DshSessionSyncV3Event> {
         if (session != null && session.hostId != hostId) {
             return flow { throw DshHostMismatchException(hostId, session.hostId) }
@@ -324,10 +364,16 @@ class DshMobileApiClient(
             }
             if (query.isNotEmpty()) append('?').append(query.joinToString("&"))
         }
-        return DshSseParser.parse(sse.open(path)).let { events ->
+        return DshSseParser.parse(sse.open(path, v3Headers(emptyMap(), expectedHistoryEpoch))).let { events ->
             flow {
                 events.collect { event ->
-                    emit(decodeV3EventEnvelope(event.data))
+                    try {
+                        val decoded = decodeV3EventEnvelope(event.data)
+                        requireExpectedHistoryEpoch(expectedHistoryEpoch, decoded.historyEpoch)
+                        emit(decoded)
+                    } catch (error: DshHistoryEpochException) {
+                        throw MobileSyncReadException(DshApiError.Protocol(error.code))
+                    }
                 }
                 // A live v3 stream must terminate with an explicit control event. Treating a
                 // clean transport EOF as success would leave the coordinator falsely online.
@@ -341,6 +387,7 @@ class DshMobileApiClient(
         ref: DshDetailsRef,
         offset: Int,
         limit: Int,
+        expectedHistoryEpoch: String?,
     ): DshApiResult<DshSessionSyncV3DetailChunk> {
         verifySession(session)?.let { return it }
         validateDetailWindow(offset, limit)?.let { return it }
@@ -354,11 +401,16 @@ class DshMobileApiClient(
             append("&offset=").append(offset)
             append("&limit=").append(limit)
         }
-        val raw = when (val result = v3GetRaw("mobile.v3.details", path)) {
+        val raw = when (val result = v3GetRaw("mobile.v3.details", path, expectedHistoryEpoch)) {
             is DshApiResult.Failure -> return result
             is DshApiResult.Success -> result
         }
-        return decodeV3(raw.value) { value -> decodeV3DetailChunk(value, session.sessionId, ref, offset, limit) }
+        return decodeV3(
+            raw = raw.value,
+            expectedHistoryEpoch = expectedHistoryEpoch,
+            decoder = { value -> decodeV3DetailChunk(value, session.sessionId, ref, offset, limit) },
+            historyEpochOf = { it.historyEpoch },
+        )
     }
 
     override suspend fun sessionSyncV3DetailsPost(
@@ -366,6 +418,7 @@ class DshMobileApiClient(
         ref: DshDetailsRef,
         offset: Int,
         limit: Int,
+        expectedHistoryEpoch: String?,
     ): DshApiResult<DshSessionSyncV3DetailChunk> {
         verifySession(session)?.let { return it }
         validateDetailWindow(offset, limit)?.let { return it }
@@ -376,17 +429,33 @@ class DshMobileApiClient(
             "offset" to offset,
             "limit" to limit,
         ).apply { ref.field?.let { put("field", it) } }
-        val raw = when (val result = v3PostRaw("mobile.v3.details", MOBILE_SESSION_V3_DETAILS_PATH, jsonObject(payload).toString())) {
+        val raw = when (
+            val result = v3PostRaw(
+                "mobile.v3.details",
+                MOBILE_SESSION_V3_DETAILS_PATH,
+                jsonObject(payload).toString(),
+                expectedHistoryEpoch,
+            )
+        ) {
             is DshApiResult.Failure -> return result
             is DshApiResult.Success -> result
         }
-        return decodeV3(raw.value) { value -> decodeV3DetailChunk(value, session.sessionId, ref, offset, limit) }
+        return decodeV3(
+            raw = raw.value,
+            expectedHistoryEpoch = expectedHistoryEpoch,
+            decoder = { value -> decodeV3DetailChunk(value, session.sessionId, ref, offset, limit) },
+            historyEpochOf = { it.historyEpoch },
+        )
     }
 
-    private suspend fun v3GetRaw(operation: String, path: String): DshApiResult<V3RawResponse> {
+    private suspend fun v3GetRaw(
+        operation: String,
+        path: String,
+        expectedHistoryEpoch: String? = null,
+    ): DshApiResult<V3RawResponse> {
         val startedAt = System.nanoTime()
         val response = try {
-            http.get(path, mapOf("accept" to "application/json"))
+            http.get(path, v3Headers(mapOf("accept" to "application/json"), expectedHistoryEpoch))
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -406,10 +475,22 @@ class DshMobileApiClient(
         return DshApiResult.Success(V3RawResponse(response.body, value), response.body)
     }
 
-    private suspend fun v3PostRaw(operation: String, path: String, body: String): DshApiResult<V3RawResponse> {
+    private suspend fun v3PostRaw(
+        operation: String,
+        path: String,
+        body: String,
+        expectedHistoryEpoch: String? = null,
+    ): DshApiResult<V3RawResponse> {
         val startedAt = System.nanoTime()
         val response = try {
-            http.post(path, body, mapOf("content-type" to "application/json", "accept" to "application/json"))
+            http.post(
+                path,
+                body,
+                v3Headers(
+                    mapOf("content-type" to "application/json", "accept" to "application/json"),
+                    expectedHistoryEpoch,
+                ),
+            )
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -429,11 +510,21 @@ class DshMobileApiClient(
         return DshApiResult.Success(V3RawResponse(response.body, value), response.body)
     }
 
-    private fun <T> decodeV3(raw: V3RawResponse, decoder: (String) -> T): DshApiResult<T> = try {
-        DshApiResult.Success(decoder(raw.valueJson), raw.rawBody)
+    private fun <T> decodeV3(
+        raw: V3RawResponse,
+        expectedHistoryEpoch: String? = null,
+        decoder: (String) -> T,
+        historyEpochOf: (T) -> String? = { null },
+    ): DshApiResult<T> = try {
+        decoder(raw.valueJson).also { value -> requireExpectedHistoryEpoch(expectedHistoryEpoch, historyEpochOf(value)) }
+            .let { value -> DshApiResult.Success(value, raw.rawBody) }
+    } catch (error: DshHistoryEpochException) {
+        errorResult(DshApiError.Protocol(error.code, raw.rawBody))
     } catch (error: Throwable) {
         errorResult(DshApiError.Protocol("invalid mobile-session-sync-v3 response: ${error.message}", raw.rawBody))
     }
+
+    private fun v3Headers(headers: Map<String, String>, expectedHistoryEpoch: String?): Map<String, String> = expectedHistoryEpoch?.let { headers + (MOBILE_SESSION_V3_HISTORY_EPOCH_HEADER to it) } ?: headers
 
     private fun validateDetailWindow(offset: Int, limit: Int): DshApiResult.Failure? {
         if (offset < 0) return errorResult(DshApiError.Protocol("detail offset must be non-negative"))
@@ -445,8 +536,7 @@ class DshMobileApiClient(
 
     private data class V3RawResponse(val rawBody: String, val valueJson: String)
 
-    private fun <T> parseV3HttpFailure(response: HttpTransportResponse, operation: String): DshApiResult<T>? =
-        parseV3FailureEnvelope(response.body, operation)?.let(::errorResult)
+    private fun <T> parseV3HttpFailure(response: HttpTransportResponse, operation: String): DshApiResult<T>? = parseV3FailureEnvelope(response.body, operation)?.let(::errorResult)
 
     override suspend fun hostDescribe(): DshApiResult<DshHostDescription> = unary("host.describe", emptyMap(), ::decodeHostDescription)
 
@@ -1302,6 +1392,9 @@ private fun decodeV3Description(value: String): DshSessionSyncV3Description {
         maxInlineBytes = limits.optInt("maxInlineBytes", 16 * 1024),
         maxDetailChunkBytes = limits.optInt("maxDetailChunkBytes", 64 * 1024),
         maxHistoryPages = limits.optInt("maxHistoryPages", 64),
+        capabilities = root.optionalStringArray("capabilities"),
+        historyEpoch = root.optionalV3String("historyEpoch"),
+        historyEpochMode = root.optionalV3String("historyEpochMode"),
     )
 }
 
@@ -1329,13 +1422,23 @@ private fun decodeV3Snapshot(value: String, hostId: HostId): DshSessionSyncV3Sna
                 unknown = unknown,
             )
         },
+        historyEpoch = root.optionalV3String("historyEpoch"),
+        historyEpochMode = root.optionalV3String("historyEpochMode"),
     )
 }
 
 private fun decodeV3Delta(value: String, requestedSessionId: String): DshSessionSyncV3Delta {
     val root = JSONObject(value)
+    val historyEpoch = root.optionalV3String("historyEpoch")
+    val historyEpochMode = root.optionalV3String("historyEpochMode")
     val acknowledged = root.optLong("acknowledgedSeq", root.optLong("afterSeq", -1L))
-    val events = decodeV3Events(root.optJSONArray("events"), requestedSessionId, requirePresent = true)
+    val events = decodeV3Events(
+        root.optJSONArray("events"),
+        requestedSessionId,
+        requirePresent = true,
+        historyEpoch = historyEpoch,
+        historyEpochMode = historyEpochMode,
+    )
     val through = root.optLong("throughSeq", events.maxOfOrNull { it.seq ?: acknowledged } ?: acknowledged)
     val last = root.optLong("lastSeq", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
     val lastSeqKnown = root.optBoolean("lastSeqKnown", last != null)
@@ -1353,11 +1456,25 @@ private fun decodeV3Delta(value: String, requestedSessionId: String): DshSession
             ?.takeUnless { it == JSONObject.NULL }
             ?.toString(),
         events = events,
+        historyEpoch = historyEpoch,
+        historyEpochMode = historyEpochMode,
     )
 }
 
 private fun decodeV3History(value: String, requestedSessionId: String): DshSessionSyncV3HistoryPage {
     val root = JSONObject(value)
+    val historyEpoch = root.optionalV3String("historyEpoch")
+    val historyEpochMode = root.optionalV3String("historyEpochMode")
+    val assistantStream = when {
+        !root.has("assistantStream") -> null
+
+        root.isNull("assistantStream") -> throw v3EventProtocolError("history assistant stream is invalid")
+
+        else -> DshAssistantStreamParser.parseBaseline(
+            root.optJSONObject("assistantStream") ?: throw v3EventProtocolError("history assistant stream is invalid"),
+        )
+            ?: throw v3EventProtocolError("history assistant stream is invalid")
+    }
     val nextBeforeSeq = root.optLong("nextBeforeSeq", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
     val lastSeq = root.optLong("lastSeq", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
     return DshSessionSyncV3HistoryPage(
@@ -1369,7 +1486,16 @@ private fun decodeV3History(value: String, requestedSessionId: String): DshSessi
         projectionsJson = root.opt("projections")
             ?.takeUnless { it == JSONObject.NULL }
             ?.toString(),
-        events = decodeV3Events(root.optJSONArray("events"), requestedSessionId, requirePresent = true),
+        events = decodeV3Events(
+            root.optJSONArray("events"),
+            requestedSessionId,
+            requirePresent = true,
+            historyEpoch = historyEpoch,
+            historyEpochMode = historyEpochMode,
+        ),
+        historyEpoch = historyEpoch,
+        historyEpochMode = historyEpochMode,
+        assistantStream = assistantStream,
     )
 }
 
@@ -1378,6 +1504,8 @@ private fun decodeV3Events(
     array: JSONArray?,
     requestedSessionId: String,
     requirePresent: Boolean = false,
+    historyEpoch: String? = null,
+    historyEpochMode: String? = null,
 ): List<DshSessionSyncV3Event> {
     if (array == null) {
         if (requirePresent) throw v3EventProtocolError("history response has no events")
@@ -1385,7 +1513,12 @@ private fun decodeV3Events(
     }
     return buildList {
         for (index in 0 until array.length()) {
-            val event = decodeV3Event(array.optJSONObject(index), fallbackSessionId = null)
+            val event = decodeV3Event(
+                array.optJSONObject(index),
+                fallbackSessionId = null,
+                fallbackHistoryEpoch = historyEpoch,
+                fallbackHistoryEpochMode = historyEpochMode,
+            )
             if (event.sessionId != requestedSessionId) throw v3EventProtocolError("event session mismatch")
             add(event)
         }
@@ -1408,10 +1541,17 @@ private fun decodeV3EventEnvelope(json: String): DshSessionSyncV3Event {
     } else {
         null
     }
-    return decodeV3Event(wrapped ?: root, fallbackSessionId)
+    val fallbackHistoryEpoch = root.optionalV3String("historyEpoch")
+    val fallbackHistoryEpochMode = root.optionalV3String("historyEpochMode")
+    return decodeV3Event(wrapped ?: root, fallbackSessionId, fallbackHistoryEpoch, fallbackHistoryEpochMode)
 }
 
-private fun decodeV3Event(root: JSONObject?, fallbackSessionId: String?): DshSessionSyncV3Event {
+private fun decodeV3Event(
+    root: JSONObject?,
+    fallbackSessionId: String?,
+    fallbackHistoryEpoch: String? = null,
+    fallbackHistoryEpochMode: String? = null,
+): DshSessionSyncV3Event {
     if (root == null) throw v3EventProtocolError("event must be an object")
     val type = strictOptionalString(root, "type", allowBlank = false)
         ?: throw v3EventProtocolError("event type is missing")
@@ -1443,7 +1583,44 @@ private fun decodeV3Event(root: JSONObject?, fallbackSessionId: String?): DshSes
         time = time,
         type = type,
         bodyJson = body?.takeUnless { it == JSONObject.NULL }?.toString(),
+        historyEpoch = resolveV3Field(
+            root.optionalV3String("historyEpoch"),
+            fallbackHistoryEpoch,
+            "historyEpoch",
+        ),
+        historyEpochMode = resolveV3Field(
+            root.optionalV3String("historyEpochMode"),
+            fallbackHistoryEpochMode,
+            "historyEpochMode",
+        ),
     )
+}
+
+private fun JSONObject.optionalStringArray(key: String): List<String> {
+    if (!has(key) || isNull(key)) return emptyList()
+    val value = opt(key)
+    val array = value as? JSONArray ?: throw v3EventProtocolError("response field is invalid")
+    return buildList {
+        for (index in 0 until array.length()) {
+            val item = array.opt(index)
+            if (item !is String || item.isBlank()) throw v3EventProtocolError("response field is invalid")
+            add(item)
+        }
+    }
+}
+
+private fun JSONObject.optionalV3String(key: String): String? {
+    if (!has(key) || isNull(key)) return null
+    val value = opt(key)
+    if (value !is String || value.isBlank()) throw DshHistoryEpochException("history-epoch-unavailable")
+    return value
+}
+
+private fun resolveV3Field(local: String?, fallback: String?, key: String): String? {
+    if (local != null && fallback != null && local != fallback) {
+        throw DshHistoryEpochException("history-epoch-invalid")
+    }
+    return local ?: fallback
 }
 
 private fun strictOptionalString(root: JSONObject, key: String, allowBlank: Boolean): String? {
@@ -1477,6 +1654,13 @@ private fun decodeV3DetailChunk(
 ): DshSessionSyncV3DetailChunk {
     val root = JSONObject(value)
     val responseRef = root.optJSONObject("detailsRef")
+    val historyEpoch = root.optionalV3String("historyEpoch")
+    val historyEpochMode = root.optionalV3String("historyEpochMode")
+    val refHistoryEpoch = resolveV3Field(
+        responseRef?.optionalV3String("historyEpoch"),
+        historyEpoch,
+        "historyEpoch",
+    ) ?: requestedRef.historyEpoch
     val seq = responseRef?.optLong("seq", requestedRef.seq) ?: root.optLong("seq", requestedRef.seq)
     val version = responseRef?.optInt("version", requestedRef.version) ?: root.optInt("version", requestedRef.version)
     val field = responseRef?.optString("field").takeIf { !it.isNullOrBlank() } ?: root.optString("field").takeIf { it.isNotBlank() }
@@ -1497,7 +1681,7 @@ private fun decodeV3DetailChunk(
     val safeNext = next ?: if (hasMore && text.isNotEmpty()) offset + text.toByteArray(Charsets.UTF_8).size else null
     return DshSessionSyncV3DetailChunk(
         sessionId = root.optString("sessionId").takeIf { it.isNotBlank() } ?: requestedSessionId,
-        ref = DshDetailsRef(seq = seq, version = version, field = field),
+        ref = DshDetailsRef(seq = seq, version = version, field = field, historyEpoch = refHistoryEpoch),
         offset = offset,
         limit = limit,
         text = text,
@@ -1505,12 +1689,22 @@ private fun decodeV3DetailChunk(
         totalBytes = totalBytes,
         nextOffset = safeNext,
         hasMore = hasMore,
+        historyEpoch = historyEpoch,
+        historyEpochMode = historyEpochMode,
     )
 }
 
 private fun urlEncode(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
 private class DshV3RemoteFailure(val error: DshApiError) : RuntimeException()
+
+private class DshHistoryEpochException(val code: String) : IllegalArgumentException(code)
+
+private fun requireExpectedHistoryEpoch(expected: String?, actual: String?) {
+    if (expected == null) return
+    if (actual == null) throw DshHistoryEpochException("history-epoch-unavailable")
+    if (actual != expected) throw DshHistoryEpochException("history-epoch-mismatch")
+}
 
 private class DshHostMismatchException(val expected: HostId, val actual: HostId) : RuntimeException()
 

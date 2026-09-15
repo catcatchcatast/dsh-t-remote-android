@@ -45,6 +45,10 @@ import com.dsh.t.remote.model.DshAgentPresetSelection
 import com.dsh.t.remote.model.DshApiError
 import com.dsh.t.remote.model.DshApiResult
 import com.dsh.t.remote.model.DshArchivedSessions
+import com.dsh.t.remote.model.DshAssistantStreamAttempt
+import com.dsh.t.remote.model.DshAssistantStreamBaseline
+import com.dsh.t.remote.model.DshAssistantStreamFrame
+import com.dsh.t.remote.model.DshAssistantStreamTimedChunk
 import com.dsh.t.remote.model.DshCommandExecution
 import com.dsh.t.remote.model.DshContentBlock
 import com.dsh.t.remote.model.DshDirectoryCreateResult
@@ -206,6 +210,22 @@ data class NativeSessionEvent(
     val ref: DshSessionRef,
     val generation: Long,
     val entry: DshHistoryEntry,
+    /** Epoch authenticated by the v3 stream frame; null is reserved for legacy hosts. */
+    val historyEpoch: String? = null,
+)
+
+/** One safe, cursorless assistant presentation frame emitted by a runtime generation. */
+data class NativeAssistantStreamEvent(
+    val ref: DshSessionRef,
+    val generation: Long,
+    val historyEpoch: String,
+    val frame: DshAssistantStreamFrame,
+)
+
+private data class AssistantStreamBaselineKey(
+    val ref: DshSessionRef,
+    val generation: Long,
+    val historyEpoch: String,
 )
 
 /** Authoritative Host watermark announced when a session event stream is subscribed. */
@@ -213,6 +233,8 @@ data class NativeSessionWatermark(
     val ref: DshSessionRef,
     val generation: Long,
     val lastSeq: Long,
+    /** Epoch authenticated by the subscribed watermark; null is reserved for legacy hosts. */
+    val historyEpoch: String? = null,
 )
 
 /** A session-scoped stream failure carried with the runtime generation that observed it. */
@@ -222,6 +244,12 @@ data class NativeSessionStreamFailure(
     val failureKind: String,
     val action: String,
     val source: String?,
+)
+
+/** A host-wide v3 stream gap that must recover from durable cursors for this generation. */
+data class NativeHostStreamGap(
+    val hostId: HostId,
+    val generation: Long,
 )
 
 data class NativeHostRuntimeSnapshot(
@@ -368,6 +396,9 @@ internal fun streamFailureReasonCode(
     is DshApiError.Protocol -> when (apiError.message) {
         "stream-overflow" -> "stream_overflow"
         "stream-error" -> "stream_error"
+        "history-epoch-unavailable" -> "stream_history_epoch_unavailable"
+        "history-epoch-mismatch" -> "stream_history_epoch_mismatch"
+        "event stream ended without control" -> "stream_v3_event_eof"
         else -> "stream_protocol"
     }
 
@@ -379,6 +410,24 @@ internal fun streamFailureReasonCode(
 
     null -> "stream_transport"
 }
+
+/** Workspace control frames in the v3 mobile stream are equivalent to a host-event refresh. */
+internal fun isMobileV3WorkspaceRefreshControl(event: DshMuxEvent): Boolean = event is DshMuxEvent.Raw &&
+    event.rpcId == MOBILE_V3_STREAM_RPC_ID &&
+    event.method in MOBILE_V3_WORKSPACE_REFRESH_METHODS
+
+/** A sticky global gap is handled once per runtime generation by durable cursor recovery. */
+internal fun isMobileV3BaselineRequiredControl(event: DshMuxEvent): Boolean = event is DshMuxEvent.Raw &&
+    event.rpcId == MOBILE_V3_STREAM_RPC_ID &&
+    event.method == "baseline-required"
+
+private const val MOBILE_V3_STREAM_RPC_ID = "mobile-v3-stream"
+
+private val MOBILE_V3_WORKSPACE_REFRESH_METHODS = setOf(
+    "workspace-baseline",
+    "workspace-archived",
+    "workspace-update",
+)
 
 /**
  * Owns one native DSH API client and two receive-only event streams for every connected Host.
@@ -413,13 +462,27 @@ class HostRuntimeRegistry @Inject constructor(
     val snapshot: StateFlow<NativeRuntimeSnapshot> = _snapshot.asStateFlow()
     private val _sessionEvents = MutableSharedFlow<NativeSessionEvent>(extraBufferCapacity = SESSION_EVENT_BUFFER)
     val sessionEvents: SharedFlow<NativeSessionEvent> = _sessionEvents.asSharedFlow()
+    private val _assistantStreamEvents = MutableSharedFlow<NativeAssistantStreamEvent>(extraBufferCapacity = SESSION_EVENT_BUFFER)
+    val assistantStreamEvents: SharedFlow<NativeAssistantStreamEvent> = _assistantStreamEvents.asSharedFlow()
     private val _sessionWatermarks = MutableSharedFlow<NativeSessionWatermark>(extraBufferCapacity = SESSION_EVENT_BUFFER)
     val sessionWatermarks: SharedFlow<NativeSessionWatermark> = _sessionWatermarks.asSharedFlow()
     private val _sessionStreamFailures = MutableSharedFlow<NativeSessionStreamFailure>(extraBufferCapacity = SESSION_EVENT_BUFFER)
     val sessionStreamFailures: SharedFlow<NativeSessionStreamFailure> = _sessionStreamFailures.asSharedFlow()
+    private val _hostStreamGaps = MutableSharedFlow<NativeHostStreamGap>(extraBufferCapacity = SESSION_EVENT_BUFFER)
+    val hostStreamGaps: SharedFlow<NativeHostStreamGap> = _hostStreamGaps.asSharedFlow()
+    private val assistantStreamBaselines = ConcurrentHashMap<AssistantStreamBaselineKey, DshAssistantStreamBaseline>()
 
     @Volatile
     private var terminalManager: TerminalManager? = null
+
+    /** Returns only a same-generation, same-history-epoch reconnect baseline. */
+    fun assistantStreamBaseline(
+        ref: DshSessionRef,
+        generation: Long,
+        historyEpoch: String,
+    ): DshAssistantStreamBaseline? = assistantStreamBaselines[
+        AssistantStreamBaselineKey(ref, generation, historyEpoch),
+    ]
 
     @Volatile
     private var priorityHostId: HostId? = null
@@ -456,6 +519,7 @@ class HostRuntimeRegistry @Inject constructor(
         val hostId = HostId(host.id.toString())
         val begin = lifecycle.begin(hostId)
         val generation = begin.generation
+        clearAssistantStreamBaselines(hostId)
         cancelHealthProbe(hostId)
         begin.previous?.let { previous ->
             runtimes.remove(hostId, previous)
@@ -727,6 +791,7 @@ class HostRuntimeRegistry @Inject constructor(
         cancelHealthProbe(hostId)
         cancelReconnect(hostId)
         reconnectAttempts.remove(hostId)
+        clearAssistantStreamBaselines(hostId)
         disconnection.previous?.let { previous ->
             runtimes.remove(hostId, previous)
             previous.close()
@@ -1102,12 +1167,15 @@ class HostRuntimeRegistry @Inject constructor(
     }
 
     private suspend fun handleMux(runtime: Runtime, event: DshMuxEvent) {
+        val refreshWorkspace = isMobileV3WorkspaceRefreshControl(event)
+        val baselineRequired = isMobileV3BaselineRequiredControl(event)
         when (event) {
             is DshMuxEvent.SessionEvent -> _sessionEvents.emit(
                 NativeSessionEvent(
                     ref = DshSessionRef(runtime.hostId, event.sessionId),
                     generation = runtime.generation,
                     entry = DshHistoryEntry(event.eventJson, event.viewJson),
+                    historyEpoch = event.historyEpoch,
                 ),
             )
 
@@ -1116,6 +1184,7 @@ class HostRuntimeRegistry @Inject constructor(
                     ref = DshSessionRef(runtime.hostId, event.sessionId),
                     generation = runtime.generation,
                     lastSeq = event.lastSeq,
+                    historyEpoch = event.historyEpoch,
                 ),
             )
 
@@ -1128,6 +1197,25 @@ class HostRuntimeRegistry @Inject constructor(
                     source = event.source,
                 ),
             )
+
+            is DshMuxEvent.AssistantStream -> {
+                val ref = DshSessionRef(runtime.hostId, event.sessionId)
+                val key = AssistantStreamBaselineKey(ref, runtime.generation, event.historyEpoch)
+                assistantStreamBaselines.compute(key) { _, current ->
+                    current.acceptAssistantStreamFrame(event.frame)
+                }
+                _assistantStreamEvents.emit(
+                    NativeAssistantStreamEvent(
+                        ref = ref,
+                        generation = runtime.generation,
+                        historyEpoch = event.historyEpoch,
+                        frame = event.frame,
+                    ),
+                )
+                // Transient assistant frames must not mutate Host state, durable watermarks, or
+                // any path observed by the sync coordinator and notification router.
+                return
+            }
 
             else -> Unit
         }
@@ -1183,6 +1271,10 @@ class HostRuntimeRegistry @Inject constructor(
                 else -> revised
             }
         }
+        if (baselineRequired && isCurrent(runtime)) {
+            _hostStreamGaps.emit(NativeHostStreamGap(runtime.hostId, runtime.generation))
+        }
+        if (refreshWorkspace && isCurrent(runtime)) refresh(runtime)
     }
 
     private fun onStreamFailure(runtime: Runtime, streamName: String, error: Throwable) {
@@ -1259,6 +1351,10 @@ class HostRuntimeRegistry @Inject constructor(
     private fun cancelReconnect(hostId: HostId) {
         reconnectGate.clear(hostId)
         reconnectJobs.remove(hostId)?.cancel()
+    }
+
+    private fun clearAssistantStreamBaselines(hostId: HostId) {
+        assistantStreamBaselines.keys.removeIf { key -> key.ref.hostId == hostId }
     }
 
     /** A network-restored event immediately retries only the Host the user is viewing. */
@@ -1444,6 +1540,71 @@ internal fun launchSingleConnection(
 }
 
 private fun List<PendingInteraction>.upsert(value: PendingInteraction): List<PendingInteraction> = filterNot { it.ref == value.ref } + value
+
+/**
+ * Keeps the reconnect snapshot dense without ever inventing a durable sequence or carrying raw
+ * model payloads. Invalid or out-of-order transient frames leave the last safe snapshot intact.
+ */
+private fun DshAssistantStreamBaseline?.acceptAssistantStreamFrame(
+    frame: DshAssistantStreamFrame,
+): DshAssistantStreamBaseline? {
+    return when (frame) {
+        is DshAssistantStreamFrame.Baseline -> {
+            if (this == null || frame.revision >= revision) frame.baseline else this
+        }
+
+        is DshAssistantStreamFrame.Start -> {
+            val current = this ?: return null
+            if (current.revision == Long.MAX_VALUE || frame.revision != current.revision + 1L) return current
+            DshAssistantStreamBaseline(
+                revision = frame.revision,
+                activeAttempt = DshAssistantStreamAttempt(
+                    attemptId = frame.attemptId,
+                    startedAfterSeq = frame.startedAfterSeq,
+                    turn = frame.turn,
+                    step = frame.step,
+                    nextIndex = 0,
+                    stream = emptyList(),
+                ),
+            )
+        }
+
+        is DshAssistantStreamFrame.Chunk -> {
+            val current = this ?: return null
+            val attempt = current.activeAttempt ?: return current
+            if (
+                current.revision == Long.MAX_VALUE ||
+                frame.revision != current.revision + 1L ||
+                attempt.nextIndex == Int.MAX_VALUE ||
+                frame.attemptId != attempt.attemptId ||
+                frame.index != attempt.nextIndex
+            ) {
+                return current
+            }
+            DshAssistantStreamBaseline(
+                revision = frame.revision,
+                activeAttempt = attempt.copy(
+                    nextIndex = attempt.nextIndex + 1,
+                    stream = attempt.stream + DshAssistantStreamTimedChunk(frame.time, frame.chunk),
+                ),
+            )
+        }
+
+        is DshAssistantStreamFrame.End -> {
+            val current = this ?: return null
+            val attempt = current.activeAttempt ?: return current
+            if (
+                current.revision == Long.MAX_VALUE ||
+                frame.revision != current.revision + 1L ||
+                frame.attemptId != attempt.attemptId ||
+                frame.index != attempt.nextIndex
+            ) {
+                return current
+            }
+            DshAssistantStreamBaseline(revision = frame.revision)
+        }
+    }
+}
 
 private fun DshApiError.toDescribeResponse(): HostDescribeResponse = when (this) {
     is DshApiError.Transport -> HostDescribeResponse(

@@ -29,8 +29,8 @@ android {
 
     defaultConfig {
         applicationId = "com.dsh.t.remote"
-        versionCode = providers.gradleProperty("publicationVersionCode").orElse("11007121").get().toInt()
-        versionName = providers.gradleProperty("publicationVersionName").orElse("1.10.7-121-publication").get()
+        versionCode = providers.gradleProperty("publicationVersionCode").orElse("11007135").get().toInt()
+        versionName = providers.gradleProperty("publicationVersionName").orElse("1.10.7-135-publication").get()
 
         minSdk =
             libs.versions.minSdk

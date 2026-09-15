@@ -6,6 +6,7 @@ package com.dsh.t.remote.runtime
 
 
 import com.dsh.t.remote.dsh.DshRpcReceipt
+import com.dsh.t.remote.dsh.DshMuxEvent
 import com.dsh.t.remote.dsh.MobileSyncReadException
 import com.dsh.t.remote.model.DshApiError
 import com.dsh.t.remote.model.DshApiResult
@@ -15,10 +16,32 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HostRuntimeRegistryTest {
+    @Test
+    fun mobileV3GlobalControlsHaveExactStableRouting() {
+        fun raw(method: String, rpcId: String = "mobile-v3-stream") = DshMuxEvent.Raw(
+            rpcId = rpcId,
+            method = method,
+            payloadJson = "{}",
+            rawJson = "{}",
+        )
+
+        assertTrue(isMobileV3WorkspaceRefreshControl(raw("workspace-baseline")))
+        assertTrue(isMobileV3WorkspaceRefreshControl(raw("workspace-archived")))
+        assertTrue(isMobileV3WorkspaceRefreshControl(raw("workspace-update")))
+        assertFalse(isMobileV3WorkspaceRefreshControl(raw("baseline-required")))
+        assertFalse(isMobileV3WorkspaceRefreshControl(raw("workspace-update", rpcId = "other")))
+        assertFalse(isMobileV3WorkspaceRefreshControl(raw("unknown")))
+
+        assertTrue(isMobileV3BaselineRequiredControl(raw("baseline-required")))
+        assertFalse(isMobileV3BaselineRequiredControl(raw("baseline-required", rpcId = "other")))
+        assertFalse(isMobileV3BaselineRequiredControl(raw("unknown")))
+    }
+
     @Test
     fun healthProbeReasonCodesAreBoundedAndStatusAware() {
         assertEquals("http_404", healthProbeReasonCode(DshApiError.Transport(statusCode = 404, message = "secret")))
@@ -64,6 +87,28 @@ class HostRuntimeRegistryTest {
         assertEquals(
             "stream_error",
             streamFailureReasonCode(MobileSyncReadException(DshApiError.Protocol("stream-error"))),
+        )
+    }
+
+    @Test
+    fun streamEpochAndV3CarrierEofFailuresRemainDistinct() {
+        assertEquals(
+            "stream_history_epoch_unavailable",
+            streamFailureReasonCode(
+                MobileSyncReadException(DshApiError.Protocol("history-epoch-unavailable")),
+            ),
+        )
+        assertEquals(
+            "stream_history_epoch_mismatch",
+            streamFailureReasonCode(
+                MobileSyncReadException(DshApiError.Protocol("history-epoch-mismatch")),
+            ),
+        )
+        assertEquals(
+            "stream_v3_event_eof",
+            streamFailureReasonCode(
+                MobileSyncReadException(DshApiError.Protocol("event stream ended without control")),
+            ),
         )
     }
 

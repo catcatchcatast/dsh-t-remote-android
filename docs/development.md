@@ -27,7 +27,7 @@ The helper requires SHA-256
 `ce63c1cce67be22f94e99fe598e79cbae24a28d216242d3002c5d42083950fca`.
 Plugin archives are deliberately excluded from source history.
 This archive is an isolated bootstrap fallback for older hosts. The formal
-DSH `0.1.2-rc.1` deployment uses the rc.1 compatibility packages instead.
+DSH `0.1.5-rc.2` deployment uses the current release-profile compatibility packages instead.
 
 ```powershell
 Push-Location tailscale-bridge
@@ -59,8 +59,8 @@ See `gradle-signing.properties.example` for the required property names.
 This repository has its own short publication history; original development
 Git tags are not exported. Tag-based version generation is disabled for this
 snapshot, using Android `defaultConfig` values instead. The defaults are
-`publicationVersionCode=11007121` and
-`publicationVersionName=1.10.7-121-publication`.
+`publicationVersionCode=11007135` and
+`publicationVersionName=1.10.7-135-publication`.
 
 Override both values with `-PpublicationVersionCode=...` and
 `-PpublicationVersionName=...` when preparing a new binary release. Increment

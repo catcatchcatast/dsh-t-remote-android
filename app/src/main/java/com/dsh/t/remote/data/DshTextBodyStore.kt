@@ -629,6 +629,7 @@ class DshTextBodyStore(
             append(ref.seq).append('\u0000')
             append(ref.version).append('\u0000')
             append(ref.field.orEmpty())
+            ref.historyEpoch?.let { append('\u0000').append(it) }
         }
         return MessageDigest.getInstance("SHA-256")
             .digest(material.toByteArray(Charsets.UTF_8))

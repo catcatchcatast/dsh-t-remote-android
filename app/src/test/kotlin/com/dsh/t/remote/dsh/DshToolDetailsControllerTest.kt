@@ -503,6 +503,55 @@ class DshToolDetailsControllerTest {
     }
 
     @Test
+    fun missingHistoryEpochInLruRecordStillRebuildsLegacyPageAfterReopen() {
+        val root = tempRoot()
+        val key = DshToolDetailsKey(session, ref)
+        try {
+            cache(root).writePage(key, page("missing-epoch", 0, 13, hasMore = false, nextOffset = 13))
+            rewriteLruEntry(root) { it.remove("historyEpoch") }
+            root.walkTopDown()
+                .first { it.isFile && it.name.startsWith("tool-detail-manifest-") }
+                .delete()
+
+            val reopened = cache(root)
+            assertEquals("missing-epoch", reopened.readPage(key, 0)?.text)
+            assertTrue(root.walkTopDown().any { it.isFile && it.name.startsWith("tool-detail-manifest-") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nonLegacyHistoryEpochRoundTripRebuildsPageWithoutCrossEpochRead() {
+        val root = tempRoot()
+        val epochRef = DshDetailsRef(ref.seq, ref.version, ref.field, "epoch-a")
+        val key = DshToolDetailsKey(session, epochRef)
+        val epochPage = DshSessionSyncV3DetailChunk(
+            sessionId = session.sessionId,
+            ref = epochRef,
+            offset = 0,
+            limit = 64 * 1024,
+            text = "epoch-body",
+            totalBytes = 10,
+            nextOffset = 10,
+            hasMore = false,
+        )
+        try {
+            cache(root).writePage(key, epochPage)
+            root.walkTopDown()
+                .first { it.isFile && it.name.startsWith("tool-detail-manifest-") }
+                .delete()
+
+            val reopened = cache(root)
+            assertEquals("epoch-body", reopened.readPage(key, 0)?.text)
+            assertNull(reopened.readPage(DshToolDetailsKey(session, DshDetailsRef(ref.seq, ref.version, ref.field, "epoch-b")), 0))
+            assertTrue(root.walkTopDown().any { it.isFile && it.name.startsWith("tool-detail-manifest-") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun corruptToolPageIsDroppedWithoutTouchingOtherCacheNamespaces() {
         val root = tempRoot()
         val key = DshToolDetailsKey(session, ref)
@@ -535,6 +584,23 @@ class DshToolDetailsControllerTest {
         root,
         AesGcmSensitiveBlobCodec(SecretKeySpec(ByteArray(32) { index -> (index + 1).toByte() }, "AES")),
     )
+
+    private fun rewriteLruEntry(root: File, rewrite: (org.json.JSONObject) -> Unit) {
+        val blobs = blobStore(root)
+        val bytes = checkNotNull(blobs.readNamed("__dsh_tool_details_lru__", "tool-detail-cache-manifest", "lru"))
+        try {
+            val document = org.json.JSONObject(bytes.toString(Charsets.UTF_8))
+            rewrite(document.getJSONArray("entries").getJSONObject(0))
+            val plaintext = document.toString().toByteArray(Charsets.UTF_8)
+            try {
+                blobs.writeNamed("__dsh_tool_details_lru__", "tool-detail-cache-manifest", "lru", plaintext)
+            } finally {
+                plaintext.fill(0)
+            }
+        } finally {
+            bytes.fill(0)
+        }
+    }
 
     private fun page(text: String, offset: Int, total: Int, hasMore: Boolean, nextOffset: Int): DshSessionSyncV3DetailChunk = DshSessionSyncV3DetailChunk(
         sessionId = session.sessionId,

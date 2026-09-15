@@ -534,13 +534,20 @@ private data class ParsedEvent(
     val normalizedType: String = type.lowercase()
     private val isAssistantStreamEnvelope: Boolean = normalizedType == "assistant/chunk" ||
         (normalizedType.contains("assistant") && normalizedType.endsWith("/delta"))
+    private val isAssistantAttemptSettlement: Boolean = normalizedType == "assistant/attempt"
     val isAssistantChunk: Boolean = isAssistantStreamEnvelope && streamChunkKind.isTextStreamChunk()
     val isAssistantReasoningChunk: Boolean = isAssistantStreamEnvelope &&
         streamChunkKind == "reasoning-delta" && (!streamReasoningText.isNullOrBlank() || reasoningParts.isNotEmpty())
-    val isAssistantReasoning: Boolean = !isAssistantChunk && (reasoningText != null || reasoningParts.isNotEmpty()) && text.isBlank() && bodyParts.isEmpty() && images.isEmpty()
-    val isAssistantControl: Boolean = (isAssistantStreamEnvelope && !isAssistantChunk) ||
+    val isAssistantReasoning: Boolean = !isAssistantAttemptSettlement && !isAssistantChunk &&
+        (reasoningText != null || reasoningParts.isNotEmpty()) && text.isBlank() && bodyParts.isEmpty() && images.isEmpty()
+
+    // `assistant/attempt` settles an official transient stream but deliberately does not carry
+    // a surface message. Keep its durable sequence in the accumulator without rendering an
+    // unsupported transcript row; AssistantStreamOverlay observes that same entry separately.
+    val isAssistantControl: Boolean = isAssistantAttemptSettlement ||
+        (isAssistantStreamEnvelope && !isAssistantChunk) ||
         (normalizedType == "assistant/message" && reasoningText == null && reasoningParts.isEmpty() && text.isBlank() && bodyParts.isEmpty() && images.isEmpty())
-    val isAssistantMessage: Boolean = !isAssistantChunk && normalizedType.contains("assistant") &&
+    val isAssistantMessage: Boolean = !isAssistantAttemptSettlement && !isAssistantChunk && normalizedType.contains("assistant") &&
         (text.isNotBlank() || bodyParts.isNotEmpty() || images.isNotEmpty())
     val isUserMessage: Boolean = normalizedType == "user/message" ||
         normalizedType == "message/user" || normalizedType.endsWith("/user-message")
@@ -662,8 +669,11 @@ private data class ParsedEvent(
                 agentId = firstString(root, "agentId", "agent_id") ?: firstString(data, "agentId", "agent_id"),
                 agentName = firstString(root, "agentName", "agent_name", "name")
                     ?: firstString(data, "agentName", "agent_name", "name"),
-                childSessionId = firstString(root, "sessionId", "childSessionId")
-                    ?: firstString(data, "sessionId", "childSessionId"),
+                // `sessionId` on the event envelope identifies the parent conversation. Only
+                // explicit child fields may win before the legacy payload-level session fallback.
+                childSessionId = firstString(root, "childSessionId", "child_session_id")
+                    ?: firstString(data, "childSessionId", "child_session_id")
+                    ?: data.takeUnless { it === root }?.let { firstString(it, "sessionId", "session_id") },
                 reasoningText = assistantContent?.reasoningText,
                 streamChunkKind = streamChunkKind,
                 streamReasoningText = if (streamChunkKind == "reasoning-delta") {
@@ -999,7 +1009,9 @@ private fun parseDetailsRef(root: JSONObject, data: JSONObject): DshDetailsRef? 
         else -> null
     } ?: return null
     val field = ref.optString("field").takeIf { it.isNotBlank() }
-    return runCatching { DshDetailsRef(seq = seq, version = version, field = field) }.getOrNull()
+    val historyEpoch = ref.opt("historyEpoch")?.takeUnless { it == JSONObject.NULL } as? String
+    if (ref.has("historyEpoch") && historyEpoch.isNullOrBlank()) return null
+    return runCatching { DshDetailsRef(seq = seq, version = version, field = field, historyEpoch = historyEpoch) }.getOrNull()
 }
 
 /**

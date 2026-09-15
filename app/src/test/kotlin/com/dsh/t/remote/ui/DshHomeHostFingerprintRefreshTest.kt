@@ -7,6 +7,7 @@
 
 package com.dsh.t.remote.ui
 
+
 import com.dsh.t.remote.data.DshSessionCacheRepository
 import com.dsh.t.remote.data.HostDiagnosticRepository
 import com.dsh.t.remote.diagnostics.HostDiagnostics
@@ -19,6 +20,7 @@ import com.dsh.t.remote.filetransfer.DshFileTransferRepository
 import com.dsh.t.remote.notification.DshNotificationRouter
 import com.dsh.t.remote.runtime.AppliedSessionUpdate
 import com.dsh.t.remote.runtime.HostRuntimeRegistry
+import com.dsh.t.remote.runtime.NativeAssistantStreamEvent
 import com.dsh.t.remote.runtime.NativeSessionEvent
 import com.dsh.t.remote.runtime.NativeSessionWatermark
 import com.dsh.t.remote.runtime.SessionSyncCoordinator
@@ -85,6 +87,7 @@ class DshHomeHostFingerprintRefreshTest {
         val runtimes = Mockito.mock(HostRuntimeRegistry::class.java)
         Mockito.`when`(runtimes.snapshot).thenReturn(MutableStateFlow(com.dsh.t.remote.runtime.NativeRuntimeSnapshot()))
         Mockito.`when`(runtimes.sessionEvents).thenReturn(MutableSharedFlow<NativeSessionEvent>())
+        Mockito.`when`(runtimes.assistantStreamEvents).thenReturn(MutableSharedFlow<NativeAssistantStreamEvent>())
         Mockito.`when`(runtimes.sessionWatermarks).thenReturn(MutableSharedFlow<NativeSessionWatermark>())
         Mockito.`when`(runtimes.connect(host)).thenReturn(Job())
 

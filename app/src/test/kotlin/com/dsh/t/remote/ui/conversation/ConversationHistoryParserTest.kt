@@ -17,6 +17,17 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class ConversationHistoryParserTest {
     @Test
+    fun assistantAttemptSettlementIsKeptOutOfTranscript() {
+        val attempt = entry("""{"seq":9,"type":"assistant/attempt","data":{"turn":3,"step":1,"text":"must not surface"}}""")
+        val items = ConversationHistoryParser.parse(
+            listOf(attempt),
+        )
+
+        assertTrue(items.isEmpty())
+        assertFalse(ConversationHistoryParser.isFinalAssistantMessage(attempt))
+    }
+
+    @Test
     fun initialHistoryRequiresThreeActualUserConversationRounds() {
         val twoRounds = listOf(
             entry("""{"seq":1,"type":"user/message","data":{"content":"one"}}"""),
@@ -748,6 +759,49 @@ class ConversationHistoryParserTest {
         assertEquals("running", item.status)
         assertEquals("checking files", item.summary)
         assertFalse(item.safeText().contains("SECRET"))
+    }
+
+    @Test
+    fun subAgentCardsUseExplicitChildSessionIdInsteadOfEnvelopeSession() {
+        val mobileEnvelope = ConversationHistoryParser.parse(
+            listOf(
+                entry(
+                    """{"seq":10,"sessionId":"parent-session","type":"subagent/update","body":{"agentId":"agent-1","childSessionId":"child-session","name":"worker","status":"created"}}""",
+                ),
+            ),
+        ).single() as ConversationItem.SubAgentCard
+        assertEquals("child-session", mobileEnvelope.sessionId)
+
+        val rootChild = ConversationHistoryParser.parse(
+            listOf(
+                entry(
+                    """{"seq":11,"sessionId":"parent-session","childSessionId":"root-child","type":"subagent/update","body":{"agentId":"agent-2","childSessionId":"body-child","name":"worker","status":"created"}}""",
+                ),
+            ),
+        ).single() as ConversationItem.SubAgentCard
+        assertEquals("root-child", rootChild.sessionId)
+
+        val rootOnly = ConversationHistoryParser.parse(
+            listOf(
+                entry(
+                    """{"seq":12,"sessionId":"parent-session","type":"subagent/update","agentId":"agent-3","name":"worker","status":"created"}""",
+                ),
+            ),
+        ).single() as ConversationItem.SubAgentCard
+        assertNull(rootOnly.sessionId)
+    }
+
+    @Test
+    fun subAgentCardsRetainLegacyDataSessionIdCompatibility() {
+        val item = ConversationHistoryParser.parse(
+            listOf(
+                entry(
+                    """{"seq":13,"sessionId":"parent-session","type":"subagent/update","data":{"agentId":"agent-1","sessionId":"legacy-child","name":"worker","status":"created"}}""",
+                ),
+            ),
+        ).single() as ConversationItem.SubAgentCard
+
+        assertEquals("legacy-child", item.sessionId)
     }
 
     private fun entry(json: String) = DshHistoryEntry(eventJson = json, viewJson = null)

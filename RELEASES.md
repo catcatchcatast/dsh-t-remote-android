@@ -2,8 +2,7 @@
 
 The current public release is `v0.1.2-preview`, compatible with DSH
 `0.1.2-rc.1`. It must be marked as a GitHub prerelease and must not be marked
-Latest. DSH 0.1.5 adaptation is in progress but is not supported and has no
-promised release date.
+Latest. The current source targets DSH `0.1.5-rc.2`; new public binaries are pending. Existing `v0.1.2-preview` assets retain their original compatibility and hashes.
 
 APK and AAB files are published through GitHub Releases, not committed to the
 source repository. Release notes must record the version, variant, source

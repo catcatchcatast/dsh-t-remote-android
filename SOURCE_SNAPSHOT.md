@@ -1,27 +1,9 @@
 # Source snapshot
 
-This publication tree was prepared from source commit
-`817e4d2f0129476df3aa70dd61bbdc426c0992fb` on 2026-09-10.
+Updated on 2026-09-15 from development source `60f216616af96cba2bdbecc7c72cc38eca19251b`. Only source deltas were imported; private Git history, change records, device evidence, configuration, credentials, and build artifacts are excluded.
 
-The publication commit intentionally omits the original `.git` directory,
-development branches, `.codex` change records, device-specific screenshots,
-device identifiers, signing material, local configuration, logs, build output,
-APK/AAB files, and packaged DSH plugins. Release binaries are staged separately
-and identified by SHA-256.
+Current target: DSH `0.1.5-rc.2`; retained compatibility paths: `0.1.2-rc.1`. Existing GitHub `v0.1.2-preview` binaries are unchanged.
 
-## Updates in this publication
+The source fixes history epochs, chunked encryption, draft dispatching, summary writes, and cold-session synchronization. The publication uses explicit version properties rather than private development tags.
 
-- Defer v3 unknown cold sessions without downloading every history at startup.
-- Recover an observed cursor gap for the affected session; older-page backfill
-  is limited to the selected session.
-- Keep exact live notification origins so historical recovery stays silent
-  while real completion and interaction notifications remain eligible.
-- Add focused coordinator regression coverage.
-- Use explicit, overridable publication versions rather than private Git tags.
-
-The development revision passed 48 coordinator tests, formatting, the OSS
-debug build and lint. Existing lint warnings and baseline-filtered issues are
-not represented as zero issues. Full builds from this sanitized publication
-have not been executed; source parity and build prerequisites are checked.
-A complete background-sync and multi-host endurance acceptance is still not
-claimed, and older server adapters should be updated as a coordinated rollout.
+Development acceptance does not substitute for a public-source build or complete endurance acceptance. No new binary release or 300ms first-readable guarantee is claimed.

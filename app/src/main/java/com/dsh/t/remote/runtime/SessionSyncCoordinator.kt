@@ -14,6 +14,7 @@ import com.dsh.t.remote.connection.HostConnectionPhase
 import com.dsh.t.remote.connection.TerminalManagerDshSshChannelProvider
 import com.dsh.t.remote.data.DshHistoryCacheRepairEngine
 import com.dsh.t.remote.data.DshHistoryCacheWrite
+import com.dsh.t.remote.data.DshHistoryEpochBaseline
 import com.dsh.t.remote.data.DshHistoryOwner
 import com.dsh.t.remote.data.DshHistoryPage
 import com.dsh.t.remote.data.DshHistoryRepairPage
@@ -27,6 +28,9 @@ import com.dsh.t.remote.data.buildPagedHistoryPages
 import com.dsh.t.remote.data.parseRecoveryHistoryPageKey
 import com.dsh.t.remote.data.recoveryHistoryPageKey
 import com.dsh.t.remote.diagnostics.SafeDiagnosticLog
+import com.dsh.t.remote.model.DSH_HISTORY_EPOCH_LEGACY
+import com.dsh.t.remote.model.DSH_HISTORY_EPOCH_MODE
+import com.dsh.t.remote.model.DSH_HISTORY_EPOCH_MODE_LEGACY
 import com.dsh.t.remote.model.DshApiError
 import com.dsh.t.remote.model.DshApiResult
 import com.dsh.t.remote.model.DshHistoryEntry
@@ -179,6 +183,11 @@ internal data class RuntimeWorkerTrigger(
     val sessionIds: Set<String>,
 )
 
+internal data class PendingHistoryEpoch(
+    val generation: Long,
+    val epoch: String,
+)
+
 internal fun NativeHostRuntimeSnapshot.sessionSyncTrigger(): RuntimeWorkerTrigger = RuntimeWorkerTrigger(
     phase = phase,
     generation = generation,
@@ -261,6 +270,9 @@ class SessionSyncCoordinator @Inject constructor(
     private val hostOverflowRecovery = mutableMapOf<HostId, HostOverflowRecovery>()
     private val hostOverflowRecoveryTokens = mutableMapOf<HostId, Long>()
     private val hostOverflowRefreshRequested = mutableMapOf<HostId, Long>()
+
+    /** `baseline-required` is sticky upstream, so accept at most one host gap per generation. */
+    private val hostStreamGapGenerations = mutableMapOf<HostId, Long>()
     private val historyPreviewPreparationLock = Any()
     private var historyPreviewPreparationJob: Job? = null
     private val historyRepairCandidates = ConcurrentHashMap.newKeySet<DshSessionRef>()
@@ -278,6 +290,10 @@ class SessionSyncCoordinator @Inject constructor(
     private val approvalOrigins = ConcurrentHashMap<Pair<DshSessionRef, String>, Pair<Long, Long>>()
     private val refMutexes = ConcurrentHashMap<DshSessionRef, Mutex>()
     private val pendingLiveEvents = ConcurrentHashMap<DshSessionRef, TreeMap<Long, NativeSessionEvent>>()
+
+    /** Active epoch is loaded before accepting a stream frame; pending blocks old-frame writes. */
+    private val activeHistoryEpochs = ConcurrentHashMap<HostId, String>()
+    private val pendingHistoryEpochs = ConcurrentHashMap<HostId, PendingHistoryEpoch>()
     private val interactiveLock = Any()
     private val interactiveRequests = mutableMapOf<HostId, Int>()
 
@@ -370,6 +386,8 @@ class SessionSyncCoordinator @Inject constructor(
                         baselineRetryGenerations.remove(hostId)
                         baselineRetryAttempts.remove(hostId)
                         hostGenerations.remove(hostId)
+                        activeHistoryEpochs.remove(hostId)
+                        pendingHistoryEpochs.remove(hostId)
                         failedGenerations.remove(hostId)
                         runtimeWorkerTriggers.remove(hostId)
                     }
@@ -378,6 +396,7 @@ class SessionSyncCoordinator @Inject constructor(
         scope.launch { runtimes.sessionEvents.collect(::dispatchLiveEvent) }
         scope.launch { runtimes.sessionWatermarks.collect(::dispatchWatermark) }
         scope.launch { runtimes.sessionStreamFailures.collect(::dispatchSessionStreamFailure) }
+        scope.launch { runtimes.hostStreamGaps.collect(::dispatchHostStreamGap) }
         scope.launch {
             for (ignored in interactionRefresh) {
                 try {
@@ -403,6 +422,7 @@ class SessionSyncCoordinator @Inject constructor(
                         discardObsoleteOverflow(runtime.hostId, trigger.generation)
                         pendingLiveEvents.keys.removeIf { it.hostId == runtime.hostId }
                         notifications.clearHostInteractions(runtime.hostId)
+                        activeHistoryEpochs.remove(runtime.hostId)
                     }
                     if (
                         previousTrigger != trigger &&
@@ -549,6 +569,8 @@ class SessionSyncCoordinator @Inject constructor(
         baselineRetryGenerations.clear()
         baselineRetryAttempts.clear()
         hostGenerations.clear()
+        activeHistoryEpochs.clear()
+        pendingHistoryEpochs.clear()
         baselineReadyGenerations.clear()
         deferredColdUnknownSessionGenerations.clear()
         liveNotificationOrigins.clear()
@@ -575,6 +597,8 @@ class SessionSyncCoordinator @Inject constructor(
     /** Reads only the authoritative latest page; older cached pages remain independently usable. */
     suspend fun refreshLatestHistory(ref: DshSessionRef, generation: Long): Boolean = mutex(ref).withLock {
         if (!isCurrent(ref.hostId, generation)) return@withLock false
+        val requestEpoch = historyEpochLease(ref.hostId)
+        if (!isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)) return@withLock false
         // An explicit foreground read opts this exact cold session into history loading.
         deferredColdUnknownSessionGenerations.remove(ref, generation)
         if (cache.hasHistoryPage(ref.hostId.value, ref.sessionId, LATEST_PAGE)) {
@@ -585,9 +609,9 @@ class SessionSyncCoordinator @Inject constructor(
             is DshApiResult.Success -> result.value
             is DshApiResult.Failure -> return@withLock false
         }
-        if (!isCurrent(ref.hostId, generation)) return@withLock false
-        val state = contentState(ref, generation)
-        if (persistLatestPage(ref, state, page) == null) return@withLock false
+        if (!isCurrent(ref.hostId, generation) || !isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)) return@withLock false
+        val state = contentState(ref, generation, requestEpoch)
+        if (persistLatestPage(ref, state, page, requestEpoch) == null) return@withLock false
         _appliedUpdates.emit(AppliedSessionUpdate(ref, generation, page.entries))
         true
     }
@@ -767,7 +791,14 @@ class SessionSyncCoordinator @Inject constructor(
     }
 
     private fun isHistoryRepairEligible(request: HistoryRepairRequest): Boolean {
-        if (workerSchedulingStopped.get() || request.ref == selectedConversation.value || isInteractive(request.ref.hostId)) return false
+        if (
+            workerSchedulingStopped.get() ||
+            request.ref == selectedConversation.value ||
+            isInteractive(request.ref.hostId) ||
+            pendingHistoryEpochs.containsKey(request.ref.hostId)
+        ) {
+            return false
+        }
         val runtime = runtimes.snapshot.value.hosts[request.ref.hostId] ?: return false
         if (runtime.phase != HostConnectionPhase.ONLINE || runtime.generation != request.generation || runtime.hostId !in enabledHosts.value) return false
         if (unavailableSessionGenerations[request.ref] == request.generation) return false
@@ -839,6 +870,7 @@ class SessionSyncCoordinator @Inject constructor(
             hostOverflowRecovery.remove(hostId)
             hostOverflowRecoveryTokens.remove(hostId)
             hostOverflowRefreshRequested.remove(hostId)
+            hostStreamGapGenerations.remove(hostId)
         }
     }
 
@@ -884,6 +916,27 @@ class SessionSyncCoordinator @Inject constructor(
                 remoteCode = failure.source,
             ),
         )
+    }
+
+    /**
+     * Routes a global mobile-v3 stream gap into the existing bounded Host overflow recovery.
+     * The upstream flag is replayed on every subscription, so one live generation accepts it
+     * once and then recovers from its durable cursors without reconnecting the carrier.
+     */
+    private fun dispatchHostStreamGap(gap: NativeHostStreamGap) {
+        if (workerSchedulingStopped.get() || gap.hostId !in enabledHosts.value || !isCurrent(gap.hostId, gap.generation)) {
+            return
+        }
+        val accepted = synchronized(overflowLock) {
+            if (hostStreamGapGenerations[gap.hostId] == gap.generation) {
+                false
+            } else {
+                hostStreamGapGenerations[gap.hostId] = gap.generation
+                markHostOverflowRecoveryLocked(gap.hostId, gap.generation)
+                true
+            }
+        }
+        if (accepted) ensureHostWorker(gap.hostId)
     }
 
     private fun rememberOverflow(ref: DshSessionRef, generation: Long, sequence: Long?) {
@@ -933,6 +986,9 @@ class SessionSyncCoordinator @Inject constructor(
                 hostOverflowRecovery.remove(hostId)
                 hostOverflowRecoveryTokens.remove(hostId)
                 hostOverflowRefreshRequested.remove(hostId)
+            }
+            if (hostStreamGapGenerations[hostId] != generation) {
+                hostStreamGapGenerations.remove(hostId)
             }
         }
     }
@@ -1200,8 +1256,21 @@ class SessionSyncCoordinator @Inject constructor(
             // A cold unknown row has no durable cursor and no local latest page. It is intentionally
             // absent from background tail/backfill work until a real event or an explicit foreground
             // read opts this exact session in. The live lane remains independent of this filter.
+            // Read the host's durable cursors once so a large caught-up directory does not reopen
+            // the history-epoch journal once per session just to discover that no tail work exists.
+            val syncStates = cache.listSyncStates(hostId.value).associateBy { it.sessionId }
             val ordered = orderSessionsForTailSync(
-                sessions.filterNot { deferredColdUnknownSessionGenerations[it.ref] == runtime.generation },
+                sessions
+                    .filterNot { deferredColdUnknownSessionGenerations[it.ref] == runtime.generation }
+                    .filterNot { session ->
+                        val state = syncStates[session.ref.sessionId]
+                        forcedSessionSyncGenerations[session.ref] != runtime.generation &&
+                            state?.historyComplete == true &&
+                            state.lastAppliedSeq >= state.lastKnownServerSeq &&
+                            // A retained live suffix is work even when the durable cursor still
+                            // appears caught up after a bounded legacy write was rejected.
+                            pendingLiveEvents[session.ref].isNullOrEmpty()
+                    },
                 selected,
             )
             var didWork = false
@@ -1364,22 +1433,27 @@ class SessionSyncCoordinator @Inject constructor(
     }
 
     private suspend fun backfillOneHistoryPageLocked(ref: DshSessionRef, generation: Long): Boolean {
+        val operationEpoch = historyEpochLease(ref.hostId)
+        if (!isHistoryEpochLeaseCurrent(ref.hostId, operationEpoch)) return false
         val initial = cache.getSyncState(ref.hostId.value, ref.sessionId) ?: return false
         if (!initial.historyComplete && initial.oldestCachedSeq == 0L) {
             val oldest = cache.earliestLatestHistorySequenceIfBounded(ref.hostId.value, ref.sessionId)
                 ?: return false
-            cache.saveSyncState(initial.copy(oldestCachedSeq = oldest, updatedAt = System.currentTimeMillis()))
-            return true
+            return cache.saveSyncState(
+                initial.copy(oldestCachedSeq = oldest, updatedAt = System.currentTimeMillis()),
+                expectedHistoryEpoch = operationEpoch,
+            )
         }
         if (!isCurrent(ref.hostId, generation) || isInteractive(ref.hostId)) return false
         val state = cache.getSyncState(ref.hostId.value, ref.sessionId) ?: return false
         if (state.historyComplete) return false
         val cursor = state.nextHistoryBackfillCursor() ?: return false
+        val requestEpoch = historyEpochLease(ref.hostId)
         val page = when (val result = runtimes.history(ref, cursor)) {
             is DshApiResult.Success -> result.value
             is DshApiResult.Failure -> throw result.error.toSyncContentException("history_request_failed")
         }
-        if (!isCurrent(ref.hostId, generation)) return false
+        if (!isCurrent(ref.hostId, generation) || !isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)) return false
         val sequences = page.entries.mapNotNull(DshHistoryEntry::serverSeq)
         val oldest = sequences.minOrNull()
         if (page.hasMore && (oldest == null || oldest >= cursor)) throw SyncContentException("history_cursor_stalled")
@@ -1393,19 +1467,24 @@ class SessionSyncCoordinator @Inject constructor(
                     entriesJson = page.entries.toEntriesJson(),
                     projectionsJson = page.projectionsJson,
                 ),
+                expectedHistoryEpoch = requestEpoch,
             )
         ) {
             // A recovery spool is authoritative for this owner. Defer without advancing the
             // backfill cursor or history-complete flag; its next round will retry after recovery.
             return false
         }
-        cache.saveSyncState(
-            state.copy(
-                oldestCachedSeq = minOfNullable(state.oldestCachedSeq, oldest),
-                historyComplete = !page.hasMore,
-                updatedAt = System.currentTimeMillis(),
-            ),
-        )
+        if (!cache.saveSyncState(
+                state.copy(
+                    oldestCachedSeq = minOfNullable(state.oldestCachedSeq, oldest),
+                    historyComplete = !page.hasMore,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+                expectedHistoryEpoch = requestEpoch,
+            )
+        ) {
+            return false
+        }
         return true
     }
 
@@ -1458,6 +1537,174 @@ class SessionSyncCoordinator @Inject constructor(
         baselineRetryAttempts.remove(hostId)
     }
 
+    private data class HistoryEpochReplacement(
+        val changed: Boolean,
+        val baselineSessionIds: Set<String>,
+    )
+
+    private fun setPendingHistoryEpoch(hostId: HostId, generation: Long, epoch: String) {
+        if (!isCurrent(hostId, generation)) return
+        pendingHistoryEpochs.compute(hostId) { _, current ->
+            if (current == null || generation >= current.generation) {
+                PendingHistoryEpoch(generation, epoch)
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun clearPendingHistoryEpochIfSatisfied(hostId: HostId, generation: Long, epoch: String) {
+        if (!isCurrent(hostId, generation)) return
+        pendingHistoryEpochs.computeIfPresent(hostId) { _, current ->
+            if (current.generation < generation ||
+                (current.generation == generation && current.epoch == epoch)
+            ) {
+                null
+            } else {
+                current
+            }
+        }
+    }
+
+    /**
+     * A changed epoch invalidates every stored cursor, but it must not turn an upgrade into a
+     * host-wide history crawl. Only a selected session, a locally cached tail, or a concrete
+     * pending gap can spend one of the bounded cursor-free baseline reads. All other sessions
+     * become cold unknowns and retain old bodies only through the cache fallback manifest.
+     */
+    private suspend fun replaceHistoryEpochIfNeeded(
+        hostId: HostId,
+        generation: Long,
+        descriptionEpoch: String,
+        descriptionEpochMode: String,
+        snapshot: com.dsh.t.remote.model.DshSessionSyncSnapshot,
+    ): HistoryEpochReplacement? {
+        if (descriptionEpoch.isBlank()) return null
+        if (!isCurrent(hostId, generation)) return null
+        val active = cache.activeHistoryEpoch(hostId.value)
+        if (!isCurrent(hostId, generation)) return null
+        activeHistoryEpochs[hostId] = active
+        if (active == descriptionEpoch) {
+            clearPendingHistoryEpochIfSatisfied(hostId, generation, descriptionEpoch)
+            return HistoryEpochReplacement(changed = false, baselineSessionIds = emptySet())
+        }
+        if (descriptionEpoch != DSH_HISTORY_EPOCH_LEGACY && descriptionEpochMode != DSH_HISTORY_EPOCH_MODE) return null
+        if (descriptionEpoch == DSH_HISTORY_EPOCH_LEGACY && descriptionEpochMode != DSH_HISTORY_EPOCH_MODE_LEGACY) return null
+
+        val runtime = runtimes.snapshot.value.hosts[hostId]
+        val archived = runtime?.archivedSessionIds.orEmpty()
+        val items = snapshot.sessions.filterNot { it.ref.sessionId in archived }
+        val selected = selectedConversation.value
+        data class Candidate(
+            val item: com.dsh.t.remote.model.DshSessionSyncSnapshotItem,
+            val selected: Boolean,
+            val pendingLive: Boolean,
+            val concreteGap: Boolean,
+            val cached: Boolean,
+        )
+
+        val candidates = buildList {
+            items.forEach { item ->
+                val state = cache.getSyncState(hostId.value, item.ref.sessionId)
+                val hasLatest = cache.hasHistoryPage(hostId.value, item.ref.sessionId, LATEST_PAGE)
+                val selectedNow = item.ref == selected
+                val pendingLive = !pendingLiveEvents[item.ref].isNullOrEmpty()
+                val concreteGap = state != null && (
+                    state.lastAppliedSeq < state.lastKnownServerSeq ||
+                        (item.authoritative && state.lastAppliedSeq < item.lastSeq)
+                    )
+                val cached = hasLatest || state?.lastAppliedSeq?.let { it >= 0L } == true
+                if (selectedNow || pendingLive || concreteGap || cached) {
+                    add(Candidate(item, selectedNow, pendingLive, concreteGap, cached))
+                }
+            }
+        }.sortedWith(
+            compareByDescending<Candidate> { it.selected }
+                .thenByDescending { it.pendingLive }
+                .thenByDescending { it.concreteGap }
+                .thenByDescending { it.cached }
+                .thenBy { it.item.ref.sessionId },
+        ).take(HISTORY_EPOCH_BASELINE_REQUEST_LIMIT)
+
+        val preparation = cache.beginHistoryEpochReplacement(hostId.value, descriptionEpoch)
+            ?: return HistoryEpochReplacement(changed = false, baselineSessionIds = emptySet())
+        if (!isCurrent(hostId, generation)) return null
+        setPendingHistoryEpoch(hostId, generation, descriptionEpoch)
+        run {
+            val baselines = mutableListOf<DshHistoryEpochBaseline>()
+            for (candidate in candidates) {
+                val item = candidate.item
+                if (!isCurrent(hostId, generation)) return null
+                val page = when (val result = runtimes.history(item.ref)) {
+                    is DshApiResult.Success -> result.value
+
+                    // A single stale/unknown session must not hold the new host epoch hostage.
+                    is DshApiResult.Failure -> continue
+                }
+                if (!isCurrent(hostId, generation)) return null
+                val sequences = page.entries.mapNotNull(DshHistoryEntry::serverSeq)
+                if (sequences.size != page.entries.size || sequences.isEmpty()) continue
+                val latest = sequences.maxOrNull() ?: continue
+                if (item.authoritative && item.lastSeq >= 0L && latest != item.lastSeq) continue
+                baselines += DshHistoryEpochBaseline(
+                    cacheWrite = DshHistoryCacheWrite(
+                        hostId = hostId.value,
+                        sessionId = item.ref.sessionId,
+                        entries = page.entries,
+                        hasMore = page.hasMore,
+                        projectionsJson = page.projectionsJson,
+                    ),
+                    syncState = DshSessionSyncState(
+                        hostId = hostId.value,
+                        sessionId = item.ref.sessionId,
+                        lastAppliedSeq = latest,
+                        lastKnownServerSeq = if (item.authoritative) maxOf(item.lastSeq, latest) else latest,
+                        oldestCachedSeq = sequences.minOrNull(),
+                        historyComplete = !page.hasMore,
+                        generation = generation,
+                        snapshotId = snapshot.snapshotId,
+                        baselineSeq = latest,
+                        baselineEstablished = true,
+                        // Rebuilding must never create a completion notification for old events.
+                        lastNotifiedSeq = latest,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            if (!isCurrent(hostId, generation)) return null
+            if (!cache.stageHistoryEpochBaseline(preparation, baselines)) return null
+            if (!isCurrent(hostId, generation)) return null
+            if (!cache.commitHistoryEpochBaseline(preparation)) return null
+            if (!isCurrent(hostId, generation)) return null
+
+            val baselineIds = cache.listSyncStates(hostId.value)
+                .asSequence()
+                .filter { state ->
+                    state.generation == generation &&
+                        state.snapshotId == snapshot.snapshotId &&
+                        state.baselineEstablished
+                }
+                .mapTo(linkedSetOf()) { it.sessionId }
+            if (!isCurrent(hostId, generation)) return null
+            activeHistoryEpochs[hostId] = descriptionEpoch
+            clearPendingHistoryEpochIfSatisfied(hostId, generation, descriptionEpoch)
+            items.forEach { item ->
+                val ref = item.ref
+                if (ref.sessionId in baselineIds) {
+                    baselineReadyGenerations[ref] = generation
+                    deferredColdUnknownSessionGenerations.remove(ref, generation)
+                } else if (ref != selectedConversation.value && pendingLiveEvents[ref].isNullOrEmpty()) {
+                    // Includes unrequested cold rows and an unselected candidate whose fetch
+                    // failed. Neither may use an old Room cursor in the new epoch.
+                    deferredColdUnknownSessionGenerations[ref] = generation
+                } else {
+                    deferredColdUnknownSessionGenerations.remove(ref, generation)
+                }
+            }
+            return HistoryEpochReplacement(changed = true, baselineSessionIds = baselineIds)
+        }
+    }
+
     private suspend fun establishBaseline(hostId: HostId, generation: Long): BaselineResult {
         val startedAt = System.nanoTime()
         updatePluginStatus(hostId, (_pluginStatuses.value[hostId] ?: SessionSyncPluginStatus()).copy(phase = SessionSyncPluginPhase.CHECKING))
@@ -1496,6 +1743,16 @@ class SessionSyncCoordinator @Inject constructor(
             )
             return BaselineResult.UNSUPPORTED
         }
+        // Fence every content lane as soon as a valid negotiated epoch differs from the durable
+        // active epoch. The snapshot may fail or disagree, but an old cursor is already unsafe.
+        if (!isCurrent(hostId, generation)) return BaselineResult.RETRY
+        val activeEpoch = historyEpochLease(hostId)
+        if (!isCurrent(hostId, generation)) return BaselineResult.RETRY
+        if (description.historyEpoch == activeEpoch) {
+            clearPendingHistoryEpochIfSatisfied(hostId, generation, description.historyEpoch)
+        } else {
+            setPendingHistoryEpoch(hostId, generation, description.historyEpoch)
+        }
         val snapshot = when (val result = runtimes.sessionSyncSnapshot(hostId)) {
             is DshApiResult.Success -> result.value
 
@@ -1522,6 +1779,7 @@ class SessionSyncCoordinator @Inject constructor(
                 return BaselineResult.RETRY
             }
         }
+        if (!isCurrent(hostId, generation)) return BaselineResult.RETRY
         if (snapshot.protocolVersion != description.protocolVersion) {
             updatePluginStatus(
                 hostId,
@@ -1529,8 +1787,31 @@ class SessionSyncCoordinator @Inject constructor(
             )
             return BaselineResult.UNSUPPORTED
         }
+        if (
+            snapshot.historyEpoch != description.historyEpoch ||
+            snapshot.historyEpochMode != description.historyEpochMode
+        ) {
+            updatePluginStatus(hostId, SessionSyncPluginStatus(SessionSyncPluginPhase.ERROR, description.protocolVersion))
+            return BaselineResult.RETRY
+        }
+        val replacement = replaceHistoryEpochIfNeeded(
+            hostId = hostId,
+            generation = generation,
+            descriptionEpoch = description.historyEpoch,
+            descriptionEpochMode = description.historyEpochMode,
+            snapshot = snapshot,
+        )
+        if (replacement == null) {
+            updatePluginStatus(hostId, SessionSyncPluginStatus(SessionSyncPluginPhase.CHECKING, description.protocolVersion))
+            return BaselineResult.RETRY
+        }
+        if (pendingHistoryEpochs.containsKey(hostId)) return BaselineResult.RETRY
+        // The repository published only these cursor-free target baselines. Leave all remaining
+        // snapshot rows unknown instead of recreating old cursor state from the new catalog.
+        val migratedSessionIds = replacement.baselineSessionIds.takeIf { replacement.changed }
         var pendingCount = 0
         for (item in snapshot.sessions) {
+            if (migratedSessionIds != null && item.ref.sessionId !in migratedSessionIds) continue
             val refMutex = mutex(item.ref)
             // A live/content owner may be holding this ref while the snapshot is established.
             // Keep unrelated sessions moving; this item remains pending for the next baseline.
@@ -1543,14 +1824,13 @@ class SessionSyncCoordinator @Inject constructor(
                 val old = cache.getSyncState(hostId.value, item.ref.sessionId)
                     ?: DshSessionSyncState(hostId.value, item.ref.sessionId)
                 val ready = baselineReadyGenerations[item.ref] == generation
-                val hasLatest = cache.hasHistoryPage(hostId.value, item.ref.sessionId, LATEST_PAGE)
-                // An unknown snapshot row without a local tail has no durable cursor from which a
-                // background worker can safely catch up. Keep it isolated until a real event or an
-                // explicit foreground read provides a concrete reason to load this one session.
+                // An unknown row with no known tail gap can remain deferred even when its local
+                // latest page exists; the durable cursor is preserved while the notification
+                // baseline stays unknown.
                 val coldUnknown = description.protocolVersion == 3 &&
                     item.ref != selectedConversation.value &&
                     !item.authoritative &&
-                    !hasLatest &&
+                    !hasKnownTailGap(old) &&
                     pendingLiveEvents[item.ref].isNullOrEmpty()
                 if (coldUnknown) {
                     deferredColdUnknownSessionGenerations[item.ref] = generation
@@ -1568,7 +1848,7 @@ class SessionSyncCoordinator @Inject constructor(
                     item.authoritative,
                     ready,
                 )
-                saveProgress(updated)
+                saveProgress(updated, description.historyEpoch)
                 if (updated.baselineEstablished) {
                     baselineReadyGenerations[item.ref] = generation
                 } else if (!isolatedUnknown) {
@@ -1581,15 +1861,14 @@ class SessionSyncCoordinator @Inject constructor(
         val runtime = runtimes.snapshot.value.hosts[hostId]
         val snapshotRefs = snapshot.sessions.mapTo(linkedSetOf()) { it.ref }
         if (description.protocolVersion == 3 && runtime?.generation == generation) {
-            // A partial catalog can omit a runtime row. Treat an omitted, uncached row as pending
-            // cold content too, so the retry does not turn a catalog gap into a full history crawl.
+            // A partial catalog can omit a runtime row. Apply the same deferred-unknown rule to
+            // omitted rows, including rows with a cached latest page but no known tail gap.
             runtime.sessions
                 .filterNot { it.ref.sessionId in runtime.archivedSessionIds }
                 .filterNot { it.ref in snapshotRefs }
                 .forEach { session ->
-                    val hasLatest = cache.hasHistoryPage(hostId.value, session.ref.sessionId, LATEST_PAGE)
                     if (session.ref != selectedConversation.value &&
-                        !hasLatest &&
+                        !hasKnownTailGap(cache.getSyncState(hostId.value, session.ref.sessionId)) &&
                         pendingLiveEvents[session.ref].isNullOrEmpty()
                     ) {
                         deferredColdUnknownSessionGenerations[session.ref] = generation
@@ -1633,6 +1912,10 @@ class SessionSyncCoordinator @Inject constructor(
         return if (baselineComplete) BaselineResult.ESTABLISHED else BaselineResult.RETRY
     }
 
+    private fun hasKnownTailGap(state: DshSessionSyncState?): Boolean = state?.let {
+        it.lastAppliedSeq < it.lastKnownServerSeq
+    } == true
+
     private fun updatePluginStatus(hostId: HostId, status: SessionSyncPluginStatus) {
         _pluginStatuses.update { it + (hostId to status) }
     }
@@ -1658,19 +1941,27 @@ class SessionSyncCoordinator @Inject constructor(
     private suspend fun synchronizeTailLocked(ref: DshSessionRef, generation: Long): Boolean {
         if (!isCurrent(ref.hostId, generation) || isInteractive(ref.hostId)) return false
         var state = contentState(ref, generation)
-        val hasLatest = cache.hasHistoryPage(ref.hostId.value, ref.sessionId, LATEST_PAGE)
         val forceDelta = forcedSessionSyncGenerations[ref] == generation
+        // A completed, caught-up state already proves that a usable latest page exists. Avoid
+        // reopening the history-epoch journal for every such session during a Host round.
+        if (!forceDelta && state.historyComplete && state.lastAppliedSeq >= state.lastKnownServerSeq) {
+            drainPending(ref, generation, state)
+            return false
+        }
+        val hasLatest = cache.hasHistoryPage(ref.hostId.value, ref.sessionId, LATEST_PAGE)
         if (hasLatest && state.lastAppliedSeq >= state.lastKnownServerSeq && !forceDelta) {
             drainPending(ref, generation, state)
             return false
         }
         if (!hasLatest) {
+            val requestEpoch = historyEpochLease(ref.hostId)
+            if (!isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)) return false
             val page = when (val result = runtimes.history(ref)) {
                 is DshApiResult.Success -> result.value
                 is DshApiResult.Failure -> throw result.error.toSyncContentException("history_request_failed")
             }
-            if (!isCurrent(ref.hostId, generation)) return false
-            state = persistLatestPage(ref, state, page) ?: return false
+            if (!isCurrent(ref.hostId, generation) || !isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)) return false
+            state = persistLatestPage(ref, state, page, requestEpoch) ?: return false
             drainPending(ref, generation, state)
             return true
         }
@@ -1678,11 +1969,13 @@ class SessionSyncCoordinator @Inject constructor(
         while (isCurrent(ref.hostId, generation)) {
             if (isInteractive(ref.hostId)) return changed
             val beforeRequest = state.lastAppliedSeq
+            val requestEpoch = historyEpochLease(ref.hostId)
+            if (!isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)) return changed
             val delta = when (val result = runtimes.historyDelta(ref, state.lastAppliedSeq)) {
                 is DshApiResult.Success -> result.value
                 is DshApiResult.Failure -> throw result.error.toSyncContentException("delta_request_failed")
             }
-            if (!isCurrent(ref.hostId, generation)) return changed
+            if (!isCurrent(ref.hostId, generation) || !isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)) return changed
             if (delta.acknowledgedSeq != state.lastAppliedSeq) throw SyncContentException("delta_cursor_mismatch")
             if (delta.scanLimitReached) {
                 return recoverDeltaFromHistory(ref, state, generation) || changed
@@ -1691,20 +1984,20 @@ class SessionSyncCoordinator @Inject constructor(
             if (delta.entries.isNotEmpty()) {
                 val accumulator = latestAccumulator()
                 delta.entries.forEach { entry -> accumulator.appendLive(entry) }
-                if (!saveLatest(ref, accumulator, delta.projectionsJson)) return changed
+                if (!saveLatest(ref, accumulator, delta.projectionsJson, requestEpoch)) return changed
                 state = state.copy(
                     lastAppliedSeq = accumulator.lastSeq() ?: state.lastAppliedSeq,
                     lastKnownServerSeq = maxOf(state.lastKnownServerSeq, delta.lastSeq),
                     updatedAt = System.currentTimeMillis(),
                 )
-                saveProgress(state)
+                saveProgress(state, requestEpoch)
                 _appliedUpdates.emit(AppliedSessionUpdate(ref, generation, delta.entries))
-                delta.entries.forEach { notifySemantic(ref, state, it) }
+                delta.entries.forEach { notifySemantic(ref, state, it, requestEpoch) }
                 interactionRefresh.trySend(Unit)
                 changed = true
             } else {
                 state = state.copy(lastKnownServerSeq = maxOf(state.lastKnownServerSeq, delta.lastSeq), updatedAt = System.currentTimeMillis())
-                saveProgress(state)
+                saveProgress(state, requestEpoch)
             }
             state = drainPending(ref, generation, state)
             // Each persisted delta page is a safe hand-off point.  A retry that became due while
@@ -1729,7 +2022,23 @@ class SessionSyncCoordinator @Inject constructor(
     private suspend fun applyLiveEventBatch(events: List<NativeSessionEvent>) {
         val ref = events.firstOrNull()?.ref ?: return
         mutex(ref).withLock {
+            val pendingEpoch = pendingHistoryEpochs[ref.hostId]
+            val activeEpoch = activeHistoryEpochs[ref.hostId]
+                ?: cache.activeHistoryEpoch(ref.hostId.value).also { activeHistoryEpochs[ref.hostId] = it }
+            var queuedForPendingEpoch = false
+            var sawUnexpectedEpoch = false
             val currentEvents = events.filter { event ->
+                if (pendingEpoch != null) {
+                    if (event.historyEpoch == pendingEpoch.epoch) {
+                        queue(event)
+                        queuedForPendingEpoch = true
+                    }
+                    return@filter false
+                }
+                if (!historyEpochMatches(activeEpoch, event.historyEpoch)) {
+                    sawUnexpectedEpoch = true
+                    return@filter false
+                }
                 val eligible = event.ref.hostId in enabledHosts.value &&
                     failedGenerations[event.ref.hostId] != event.generation &&
                     isCurrent(event.ref.hostId, event.generation)
@@ -1740,9 +2049,17 @@ class SessionSyncCoordinator @Inject constructor(
                     eligible
                 }
             }
-            if (currentEvents.isEmpty()) return@withLock
+            if (currentEvents.isEmpty()) {
+                if (sawUnexpectedEpoch) {
+                    // A late old frame or an unseen new epoch must never advance the active
+                    // cursor. Force describe/snapshot before the next tail request.
+                    hostGenerations.remove(ref.hostId)
+                }
+                if (queuedForPendingEpoch || sawUnexpectedEpoch) ensureHostWorker(ref.hostId)
+                return@withLock
+            }
             val generation = currentEvents.last().generation
-            var state = contentState(ref, generation)
+            var state = contentState(ref, generation, activeEpoch)
             val accumulator = latestAccumulator()
             val appliedEntries = mutableListOf<DshHistoryEntry>()
             currentEvents.forEach { event ->
@@ -1781,33 +2098,61 @@ class SessionSyncCoordinator @Inject constructor(
                     }
                 }
             }
+            // An old frame may have entered this owner mutex immediately before a new epoch was
+            // announced. Drop its computed suffix before any history page or cursor is written.
+            if (pendingHistoryEpochs.containsKey(ref.hostId)) return@withLock
             if (appliedEntries.isNotEmpty()) {
-                if (!saveLatest(ref, accumulator, null)) {
-                    appliedEntries.forEach { entry -> queue(NativeSessionEvent(ref, generation, entry)) }
+                if (!saveLatest(ref, accumulator, null, activeEpoch)) {
+                    appliedEntries.forEach { entry ->
+                        queue(
+                            NativeSessionEvent(
+                                ref,
+                                generation,
+                                entry,
+                                historyEpoch = activeEpoch.takeUnless { it == DSH_HISTORY_EPOCH_LEGACY },
+                            ),
+                        )
+                    }
                     ensureHostWorker(ref.hostId)
                     return@withLock
                 }
-                saveProgress(state)
+                saveProgress(state, activeEpoch)
                 _appliedUpdates.emit(AppliedSessionUpdate(ref, generation, appliedEntries))
-                appliedEntries.forEach { notifySemantic(ref, state, it) }
+                appliedEntries.forEach { notifySemantic(ref, state, it, activeEpoch) }
                 interactionRefresh.trySend(Unit)
             } else {
-                saveProgress(state)
+                saveProgress(state, activeEpoch)
             }
             drainPending(ref, generation, state)
             if (state.lastAppliedSeq < state.lastKnownServerSeq) ensureHostWorker(ref.hostId)
         }
     }
 
+    private fun historyEpochMatches(expected: String, actual: String?): Boolean = if (expected == DSH_HISTORY_EPOCH_LEGACY) {
+        actual == null || actual == DSH_HISTORY_EPOCH_LEGACY
+    } else {
+        actual == expected
+    }
+
     private suspend fun applyWatermark(watermark: NativeSessionWatermark) {
         mutex(watermark.ref).withLock {
+            if (pendingHistoryEpochs.containsKey(watermark.ref.hostId)) return@withLock
+            val activeEpoch = activeHistoryEpochs[watermark.ref.hostId]
+                ?: cache.activeHistoryEpoch(watermark.ref.hostId.value).also {
+                    activeHistoryEpochs[watermark.ref.hostId] = it
+                }
+            if (!historyEpochMatches(activeEpoch, watermark.historyEpoch)) {
+                hostGenerations.remove(watermark.ref.hostId)
+                return@withLock
+            }
             if (!isCurrent(watermark.ref.hostId, watermark.generation) ||
                 watermark.ref.hostId !in enabledHosts.value ||
                 failedGenerations[watermark.ref.hostId] == watermark.generation
             ) {
                 return@withLock
             }
-            val previous = contentState(watermark.ref, watermark.generation)
+            val expectedHistoryEpoch = watermark.historyEpoch ?: DSH_HISTORY_EPOCH_LEGACY
+            val previous = contentState(watermark.ref, watermark.generation, expectedHistoryEpoch)
             val coldUnknown = deferredColdUnknownSessionGenerations[watermark.ref] == watermark.generation
             val hasDurableCursor = previous.lastAppliedSeq >= 0L
             saveProgress(
@@ -1815,6 +2160,7 @@ class SessionSyncCoordinator @Inject constructor(
                     lastKnownServerSeq = maxOf(previous.lastKnownServerSeq, watermark.lastSeq),
                     updatedAt = System.currentTimeMillis(),
                 ),
+                expectedHistoryEpoch,
             )
             if (!coldUnknown || hasDurableCursor) {
                 // A watermark can repair a concrete persisted cursor gap. A cold row with no
@@ -1826,17 +2172,23 @@ class SessionSyncCoordinator @Inject constructor(
     }
 
     /** Reset notification authority on a new runtime, never the durable content cursor. */
-    private suspend fun contentState(ref: DshSessionRef, generation: Long): DshSessionSyncState {
+    private suspend fun contentState(
+        ref: DshSessionRef,
+        generation: Long,
+        expectedHistoryEpoch: String? = null,
+    ): DshSessionSyncState {
         val old = cache.getSyncState(ref.hostId.value, ref.sessionId)
         val state = old ?: DshSessionSyncState(ref.hostId.value, ref.sessionId)
         val ready = baselineReadyGenerations[ref] == generation
         val updated = state.copy(generation = generation, baselineEstablished = ready)
-        if (old != updated) saveProgress(updated)
+        if (old != updated) saveProgress(updated, expectedHistoryEpoch)
         return updated
     }
 
     /** Call under mutex(ref); notifications may have advanced since a caller's local copy. */
-    private suspend fun saveProgress(state: DshSessionSyncState) {
+    private suspend fun saveProgress(state: DshSessionSyncState, expectedHistoryEpoch: String? = null) {
+        if (pendingHistoryEpochs.containsKey(HostId(state.hostId))) return
+        val epoch = expectedHistoryEpoch ?: historyEpochLease(HostId(state.hostId))
         val persisted = cache.getSyncState(state.hostId, state.sessionId)
         val next = if (persisted != null && persisted.generation == state.generation &&
             persisted.lastNotifiedSeq > state.lastNotifiedSeq
@@ -1845,7 +2197,7 @@ class SessionSyncCoordinator @Inject constructor(
         } else {
             state
         }
-        cache.saveSyncState(next)
+        cache.saveSyncState(next, expectedHistoryEpoch = epoch)
     }
 
     /**
@@ -2057,6 +2409,7 @@ class SessionSyncCoordinator @Inject constructor(
         ref: DshSessionRef,
         previous: DshSessionSyncState,
         page: DshSessionHistory,
+        expectedHistoryEpoch: String,
     ): DshSessionSyncState? {
         val accumulator = ConversationHistoryAccumulator().apply { appendPage(page) }
         val seqs = accumulator.historyEntries().mapNotNull(DshHistoryEntry::serverSeq)
@@ -2069,7 +2422,7 @@ class SessionSyncCoordinator @Inject constructor(
         if (seqs.isNotEmpty() && !isContiguous(accumulator.historyEntries(), seqs.min() - 1L)) {
             throw SyncContentException("history_page_gap")
         }
-        if (!saveLatest(ref, accumulator, page.projectionsJson)) return null
+        if (!saveLatest(ref, accumulator, page.projectionsJson, expectedHistoryEpoch)) return null
         val updated = previous.copy(
             // An empty authoritative page is not permission to skip a known nonempty log.
             lastAppliedSeq = latestSeq ?: -1L,
@@ -2078,8 +2431,8 @@ class SessionSyncCoordinator @Inject constructor(
             historyComplete = !page.hasMore,
             updatedAt = System.currentTimeMillis(),
         )
-        saveProgress(updated)
-        page.entries.forEach { notifySemantic(ref, updated, it) }
+        saveProgress(updated, expectedHistoryEpoch)
+        page.entries.forEach { notifySemantic(ref, updated, it, expectedHistoryEpoch) }
         interactionRefresh.trySend(Unit)
         return updated
     }
@@ -2089,6 +2442,8 @@ class SessionSyncCoordinator @Inject constructor(
         original: DshSessionSyncState,
         generation: Long,
     ): Boolean {
+        val recoveryEpoch = historyEpochLease(ref.hostId)
+        if (!isHistoryEpochLeaseCurrent(ref.hostId, recoveryEpoch)) return false
         // Recovery pages are an encrypted, resumable spool. The next cursor is in the Room key,
         // so a retry only opens the page it is about to apply and never starts from `before=null`
         // after a process or network interruption.
@@ -2104,11 +2459,17 @@ class SessionSyncCoordinator @Inject constructor(
         var reachedCursor = recoveryPages.values.any { it.nextBefore <= boundary }
         while (!reachedCursor && isCurrent(ref.hostId, generation) && !isInteractive(ref.hostId)) {
             val requestedBefore = before
+            val requestEpoch = historyEpochLease(ref.hostId)
+            if (requestEpoch != recoveryEpoch || !isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)) return false
             val page = when (val result = runtimes.history(ref, requestedBefore?.toIntCursor())) {
                 is DshApiResult.Success -> result.value
                 is DshApiResult.Failure -> throw result.error.toSyncContentException("history_request_failed")
             }
-            if (!isCurrent(ref.hostId, generation) || isInteractive(ref.hostId)) return false
+            if (!isCurrent(ref.hostId, generation) || isInteractive(ref.hostId) ||
+                !isHistoryEpochLeaseCurrent(ref.hostId, requestEpoch)
+            ) {
+                return false
+            }
             val sequences = page.entries.mapNotNull(DshHistoryEntry::serverSeq)
             if (sequences.size != page.entries.size) throw SyncContentException("history_page_invalid")
             val oldest = sequences.minOrNull() ?: throw SyncContentException("history_page_invalid")
@@ -2117,17 +2478,21 @@ class SessionSyncCoordinator @Inject constructor(
             }
             val key = recoveryHistoryPageKey(requestedBefore, oldest)
             if (!isCurrent(ref.hostId, generation) || isInteractive(ref.hostId)) return false
-            cache.saveRecoveryHistoryPage(
-                DshHistoryPage(
-                    hostId = ref.hostId.value,
-                    sessionId = ref.sessionId,
-                    pageKey = key,
-                    beforeSeq = requestedBefore,
-                    hasMore = page.hasMore,
-                    entriesJson = page.entries.toEntriesJson(),
-                    projectionsJson = page.projectionsJson,
-                ),
-            )
+            if (!cache.saveRecoveryHistoryPage(
+                    DshHistoryPage(
+                        hostId = ref.hostId.value,
+                        sessionId = ref.sessionId,
+                        pageKey = key,
+                        beforeSeq = requestedBefore,
+                        hasMore = page.hasMore,
+                        entriesJson = page.entries.toEntriesJson(),
+                        projectionsJson = page.projectionsJson,
+                    ),
+                    expectedHistoryEpoch = requestEpoch,
+                )
+            ) {
+                return false
+            }
             val parsedKey = parseRecoveryHistoryPageKey(key)
                 ?: throw SyncContentException("history_spool_key_invalid")
             recoveryPages[key] = parsedKey
@@ -2203,13 +2568,18 @@ class SessionSyncCoordinator @Inject constructor(
                         projectionsJson = page.projectionsJson ?: previousLatest?.projectionsJson,
                     ),
                 )
-                if (!isCurrent(ref.hostId, generation) || isInteractive(ref.hostId)) return changed
+                if (!isCurrent(ref.hostId, generation) || isInteractive(ref.hostId) ||
+                    !isHistoryEpochLeaseCurrent(ref.hostId, recoveryEpoch)
+                ) {
+                    return changed
+                }
                 when (
                     cache.commitRecoveredHistory(
                         canonicalPages = canonicalPages,
                         recoveryPageKeys = listOf(key),
                         progress = nextState,
                         expectedRevision = slice.revision,
+                        expectedHistoryEpoch = recoveryEpoch,
                     )
                 ) {
                     DshRecoveredHistoryCommit.Stale -> {
@@ -2223,7 +2593,7 @@ class SessionSyncCoordinator @Inject constructor(
                 }
                 if (later.isNotEmpty()) {
                     _appliedUpdates.emit(AppliedSessionUpdate(ref, generation, later))
-                    later.forEach { notifySemantic(ref, nextState, it) }
+                    later.forEach { notifySemantic(ref, nextState, it, recoveryEpoch) }
                     changed = true
                 }
                 interactionRefresh.trySend(Unit)
@@ -2250,10 +2620,18 @@ class SessionSyncCoordinator @Inject constructor(
         var state = initial
         val accumulator = latestAccumulator()
         val appliedEntries = mutableListOf<DshHistoryEntry>()
+        var pendingEpoch: String? = null
         while (true) {
             val expected = state.lastAppliedSeq + 1L
-            val event = pending.remove(expected) ?: break
-            if (event.generation != generation) continue
+            val event = pending[expected] ?: break
+            if (event.generation != generation) {
+                pending.remove(expected)
+                continue
+            }
+            val eventEpoch = event.historyEpoch ?: DSH_HISTORY_EPOCH_LEGACY
+            if (pendingEpoch != null && !historyEpochMatches(pendingEpoch, event.historyEpoch)) break
+            pendingEpoch = eventEpoch
+            pending.remove(expected)
             if (accumulator.appendLive(event.entry) !is LiveAppendResult.Applied) break
             state = state.copy(
                 lastAppliedSeq = expected,
@@ -2264,13 +2642,23 @@ class SessionSyncCoordinator @Inject constructor(
         }
         if (pending.isEmpty()) pendingLiveEvents.remove(ref)
         if (appliedEntries.isNotEmpty()) {
-            if (!saveLatest(ref, accumulator, null)) {
-                appliedEntries.forEach { entry -> queue(NativeSessionEvent(ref, generation, entry)) }
+            val epoch = pendingEpoch ?: historyEpochLease(ref.hostId)
+            if (!saveLatest(ref, accumulator, null, epoch)) {
+                appliedEntries.forEach { entry ->
+                    queue(
+                        NativeSessionEvent(
+                            ref,
+                            generation,
+                            entry,
+                            historyEpoch = epoch.takeUnless { it == DSH_HISTORY_EPOCH_LEGACY },
+                        ),
+                    )
+                }
                 return initial
             }
-            saveProgress(state)
+            saveProgress(state, epoch)
             _appliedUpdates.emit(AppliedSessionUpdate(ref, generation, appliedEntries))
-            appliedEntries.forEach { notifySemantic(ref, state, it) }
+            appliedEntries.forEach { notifySemantic(ref, state, it, epoch) }
             interactionRefresh.trySend(Unit)
         }
         return state
@@ -2296,18 +2684,29 @@ class SessionSyncCoordinator @Inject constructor(
         ref: DshSessionRef,
         accumulator: ConversationHistoryAccumulator,
         projectionsJson: String?,
-    ): Boolean = cache.savePagedHistory(
-        DshHistoryCacheWrite(
-            hostId = ref.hostId.value,
-            sessionId = ref.sessionId,
-            entries = accumulator.historyEntries(),
-            hasMore = accumulator.hasMore,
-            projectionsJson = projectionsJson,
-            mergeWithLatest = true,
-        ),
-    )
+        expectedHistoryEpoch: String? = null,
+    ): Boolean {
+        val epoch = expectedHistoryEpoch ?: historyEpochLease(ref.hostId)
+        if (!isHistoryEpochLeaseCurrent(ref.hostId, epoch)) return false
+        return cache.savePagedHistory(
+            DshHistoryCacheWrite(
+                hostId = ref.hostId.value,
+                sessionId = ref.sessionId,
+                entries = accumulator.historyEntries(),
+                hasMore = accumulator.hasMore,
+                projectionsJson = projectionsJson,
+                mergeWithLatest = true,
+            ),
+            expectedHistoryEpoch = epoch,
+        )
+    }
 
-    private suspend fun notifySemantic(ref: DshSessionRef, state: DshSessionSyncState, entry: DshHistoryEntry) {
+    private suspend fun notifySemantic(
+        ref: DshSessionRef,
+        state: DshSessionSyncState,
+        entry: DshHistoryEntry,
+        expectedHistoryEpoch: String,
+    ) {
         val seq = entry.serverSeq() ?: return
         val observedLive = liveNotificationOrigins[ref]?.contains(state.generation to seq) == true
         val event = JSONObject(entry.eventJson)
@@ -2336,6 +2735,7 @@ class SessionSyncCoordinator @Inject constructor(
                 lastNotifiedKind = stage.name,
                 updatedAt = System.currentTimeMillis(),
             ),
+            expectedHistoryEpoch = expectedHistoryEpoch,
         )
         liveNotificationOrigins[ref]?.remove(state.generation to seq)
     }
@@ -2349,6 +2749,7 @@ class SessionSyncCoordinator @Inject constructor(
                     val stillPending = runtimes.snapshot.value.hosts[pending.session.hostId]?.pending
                         ?.any { it.ref == pending.ref && it.session == pending.session } == true
                     if (!stillPending) return@withLock
+                    val expectedHistoryEpoch = historyEpochLease(pending.session.hostId)
                     active += pending.session
                     val state = cache.getSyncState(pending.session.hostId.value, pending.session.sessionId) ?: return@withLock
                     if (!isCurrent(pending.session.hostId, state.generation) || baselineReadyGenerations[pending.session] != state.generation || !state.baselineEstablished || state.lastAppliedSeq <= state.baselineSeq) return@withLock
@@ -2375,6 +2776,7 @@ class SessionSyncCoordinator @Inject constructor(
                             lastNotifiedKind = stage.name,
                             updatedAt = System.currentTimeMillis(),
                         ),
+                        expectedHistoryEpoch = expectedHistoryEpoch,
                     )
                 }
             } catch (cancelled: CancellationException) {
@@ -2387,6 +2789,10 @@ class SessionSyncCoordinator @Inject constructor(
     }
 
     private fun mutex(ref: DshSessionRef): Mutex = refMutexes.computeIfAbsent(ref) { Mutex() }
+
+    private suspend fun historyEpochLease(hostId: HostId): String = activeHistoryEpochs[hostId] ?: cache.activeHistoryEpoch(hostId.value).also { activeHistoryEpochs[hostId] = it }
+
+    private suspend fun isHistoryEpochLeaseCurrent(hostId: HostId, expectedEpoch: String): Boolean = !pendingHistoryEpochs.containsKey(hostId) && historyEpochLease(hostId) == expectedEpoch
 
     private fun isCurrent(hostId: HostId, generation: Long): Boolean = runtimes.snapshot.value.hosts[hostId]?.let { it.phase == HostConnectionPhase.ONLINE && it.generation == generation } == true
 
@@ -2409,6 +2815,7 @@ class SessionSyncCoordinator @Inject constructor(
             hostOverflowRecovery.clear()
             hostOverflowRecoveryTokens.clear()
             hostOverflowRefreshRequested.clear()
+            hostStreamGapGenerations.clear()
         }
         pendingLiveEvents.clear()
     }
@@ -2422,6 +2829,9 @@ class SessionSyncCoordinator @Inject constructor(
         const val HOST_OVERFLOW_HINT_CAPACITY = 64
         const val LIVE_EVENT_BATCH_SIZE = 32
         const val LIVE_EVENT_BATCH_MILLIS = 16L
+
+        /** Format recovery may fetch at most two cursor-free histories for one host. */
+        const val HISTORY_EPOCH_BASELINE_REQUEST_LIMIT = 2
         const val RECOVERY_COMMIT_STALE_RETRY_LIMIT = 2
         val FORCE_REPAIR_REASON_CODES = setOf(
             "unsequenced_entry",

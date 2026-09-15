@@ -7,6 +7,12 @@ import com.dsh.t.remote.model.DshAgentPresetSelection
 import com.dsh.t.remote.model.DshApiError
 import com.dsh.t.remote.model.DshApiResult
 import com.dsh.t.remote.model.DshArchivedSessions
+import com.dsh.t.remote.model.DshAssistantStreamAttempt
+import com.dsh.t.remote.model.DshAssistantStreamBaseline
+import com.dsh.t.remote.model.DshAssistantStreamChunk
+import com.dsh.t.remote.model.DshAssistantStreamFrame
+import com.dsh.t.remote.model.DshAssistantStreamOutcome
+import com.dsh.t.remote.model.DshAssistantStreamTimedChunk
 import com.dsh.t.remote.model.DshCommandExecution
 import com.dsh.t.remote.model.DshContentBlock
 import com.dsh.t.remote.model.DshDetailsRef
@@ -152,6 +158,8 @@ sealed interface DshMuxEvent {
         val viewJson: String?,
         override val payloadJson: String,
         override val rawJson: String,
+        /** The v3 history epoch that authenticated this frame, when the server supports it. */
+        val historyEpoch: String? = null,
     ) : DshMuxEvent {
         override val method: String = "session/event"
     }
@@ -162,6 +170,8 @@ sealed interface DshMuxEvent {
         val lastSeq: Long,
         override val payloadJson: String,
         override val rawJson: String,
+        /** Epoch authenticated by this watermark; null is reserved for legacy mux frames. */
+        val historyEpoch: String? = null,
     ) : DshMuxEvent {
         override val method: String = "session/subscribed"
     }
@@ -235,6 +245,18 @@ sealed interface DshMuxEvent {
         override val rawJson: String,
     ) : DshMuxEvent {
         override val method: String = "session/stream-failure"
+    }
+
+    /** Cursorless, sanitized assistant presentation data; it is never a durable session event. */
+    data class AssistantStream(
+        override val rpcId: String,
+        val sessionId: String,
+        val historyEpoch: String,
+        val frame: DshAssistantStreamFrame,
+        override val payloadJson: String = "{}",
+        override val rawJson: String = "{}",
+    ) : DshMuxEvent {
+        override val method: String = "session/assistant-stream"
     }
 
     data class Raw(
@@ -316,24 +338,29 @@ interface DshMobileApi {
     /** Negotiates the independent read-only mobile-session-sync-v3 HTTP surface. */
     suspend fun sessionSyncV3Description(): DshApiResult<DshSessionSyncV3Description> = DshApiResult.Failure(DshApiError.Protocol("mobile-session-sync-v3 is unavailable"))
 
-    suspend fun sessionSyncV3Snapshot(): DshApiResult<DshSessionSyncV3Snapshot> = DshApiResult.Failure(DshApiError.Protocol("mobile-session-sync-v3 is unavailable"))
+    suspend fun sessionSyncV3Snapshot(
+        expectedHistoryEpoch: String? = null,
+    ): DshApiResult<DshSessionSyncV3Snapshot> = DshApiResult.Failure(DshApiError.Protocol("mobile-session-sync-v3 is unavailable"))
 
     suspend fun sessionSyncV3Delta(
         session: DshSessionRef,
         afterSeq: Long,
         maxEvents: Int? = null,
+        expectedHistoryEpoch: String? = null,
     ): DshApiResult<DshSessionSyncV3Delta> = DshApiResult.Failure(DshApiError.Protocol("mobile-session-sync-v3 is unavailable"))
 
     suspend fun sessionSyncV3History(
         session: DshSessionRef,
         beforeSeq: Long? = null,
         maxMessages: Int? = null,
+        expectedHistoryEpoch: String? = null,
     ): DshApiResult<DshSessionSyncV3HistoryPage> = DshApiResult.Failure(DshApiError.Protocol("mobile-session-sync-v3 is unavailable"))
 
     /** The live v3 stream carries already-converted events, not mux/core RPC payloads. */
     fun sessionSyncV3Events(
         session: DshSessionRef? = null,
         sinceSeq: Long? = null,
+        expectedHistoryEpoch: String? = null,
     ): Flow<DshSessionSyncV3Event> = flow {
         throw UnsupportedOperationException("mobile-session-sync-v3 is unavailable")
     }
@@ -344,6 +371,7 @@ interface DshMobileApi {
         ref: DshDetailsRef,
         offset: Int = 0,
         limit: Int = 64 * 1024,
+        expectedHistoryEpoch: String? = ref.historyEpoch,
     ): DshApiResult<DshSessionSyncV3DetailChunk> = DshApiResult.Failure(DshApiError.Protocol("mobile-session-sync-v3 is unavailable"))
 
     /** POST equivalent for transports that cannot safely carry query parameters. */
@@ -352,6 +380,7 @@ interface DshMobileApi {
         ref: DshDetailsRef,
         offset: Int = 0,
         limit: Int = 64 * 1024,
+        expectedHistoryEpoch: String? = ref.historyEpoch,
     ): DshApiResult<DshSessionSyncV3DetailChunk> = DshApiResult.Failure(DshApiError.Protocol("mobile-session-sync-v3 is unavailable"))
     suspend fun prompt(
         session: DshSessionRef,
@@ -524,6 +553,7 @@ object DshMuxEventParser {
                 viewJson = payload.optJSONObject("view")?.toString(),
                 payloadJson = payloadJson,
                 rawJson = rawJson,
+                historyEpoch = payload.optNullableString("historyEpoch"),
             )
 
             "session/subscribed" -> DshMuxEvent.SessionSubscribed(
@@ -532,6 +562,7 @@ object DshMuxEventParser {
                 lastSeq = payload.optLong("lastSeq", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE } ?: return null,
                 payloadJson = payloadJson,
                 rawJson = rawJson,
+                historyEpoch = payload.optNullableString("historyEpoch"),
             )
 
             "approval/requested" -> DshMuxEvent.ApprovalRequested(
@@ -580,6 +611,13 @@ object DshMuxEventParser {
                 rawJson = rawJson,
             )
 
+            "session/assistant-stream" -> DshMuxEvent.AssistantStream(
+                rpcId = rpcId,
+                sessionId = payload.optStringRequired("sessionId") ?: return null,
+                historyEpoch = payload.optStringRequired("historyEpoch") ?: return null,
+                frame = payload.optJSONObject("frame")?.let(DshAssistantStreamParser::parseFrame) ?: return null,
+            )
+
             else -> DshMuxEvent.Raw(rpcId, method, payloadJson, rawJson)
         }
     }
@@ -612,6 +650,140 @@ object DshMuxEventParser {
         null
     } else {
         optLong(name, Long.MIN_VALUE).takeIf { it >= 0L }
+    }
+}
+
+/** Parses only the safe subset of official assistant stream frames needed by the Android surface. */
+object DshAssistantStreamParser {
+    fun parseBaseline(value: JSONObject): DshAssistantStreamBaseline? {
+        val revision = value.requiredLong("revision") ?: return null
+        val activeAttempt = when {
+            !value.has("activeAttempt") || value.isNull("activeAttempt") -> null
+            else -> parseAttempt(value.optJSONObject("activeAttempt") ?: return null) ?: return null
+        }
+        return runCatching { DshAssistantStreamBaseline(revision, activeAttempt) }.getOrNull()
+    }
+
+    fun parseFrame(value: JSONObject): DshAssistantStreamFrame? = when (value.requiredString("type")) {
+        "baseline" -> parseBaseline(value)?.let(DshAssistantStreamFrame::Baseline)
+
+        "start" -> runCatching {
+            DshAssistantStreamFrame.Start(
+                revision = value.requiredLong("revision") ?: return null,
+                attemptId = value.requiredString("attemptId") ?: return null,
+                startedAfterSeq = value.requiredLong("startedAfterSeq") ?: return null,
+                turn = value.requiredLong("turn") ?: return null,
+                step = value.requiredLong("step") ?: return null,
+            )
+        }.getOrNull()
+
+        "chunk" -> runCatching {
+            DshAssistantStreamFrame.Chunk(
+                revision = value.requiredLong("revision") ?: return null,
+                attemptId = value.requiredString("attemptId") ?: return null,
+                index = value.requiredInt("index") ?: return null,
+                time = value.requiredLong("time") ?: return null,
+                chunk = parseChunk(value.opt("chunk")) ?: return null,
+            )
+        }.getOrNull()
+
+        "end" -> runCatching {
+            DshAssistantStreamFrame.End(
+                revision = value.requiredLong("revision") ?: return null,
+                attemptId = value.requiredString("attemptId") ?: return null,
+                index = value.requiredInt("index") ?: return null,
+                outcome = parseOutcome(value.optJSONObject("outcome") ?: return null) ?: return null,
+            )
+        }.getOrNull()
+
+        else -> null
+    }
+
+    private fun parseAttempt(value: JSONObject): DshAssistantStreamAttempt? {
+        val stream = value.optJSONArray("stream") ?: return null
+        val chunks = mutableListOf<DshAssistantStreamTimedChunk>()
+        for (index in 0 until stream.length()) {
+            val record = stream.optJSONObject(index) ?: return null
+            if (record.requiredString("type") != "chunk") return null
+            val time = record.requiredLong("time") ?: return null
+            val chunk = parseChunk(record.opt("chunk")) ?: return null
+            chunks += DshAssistantStreamTimedChunk(time, chunk)
+        }
+        return runCatching {
+            DshAssistantStreamAttempt(
+                attemptId = value.requiredString("attemptId") ?: return null,
+                startedAfterSeq = value.requiredLong("startedAfterSeq") ?: return null,
+                turn = value.requiredLong("turn") ?: return null,
+                step = value.requiredLong("step") ?: return null,
+                nextIndex = value.requiredInt("nextIndex") ?: return null,
+                stream = chunks,
+            )
+        }.getOrNull()
+    }
+
+    private fun parseOutcome(value: JSONObject): DshAssistantStreamOutcome? = when (value.requiredString("kind")) {
+        "committed" -> runCatching {
+            DshAssistantStreamOutcome.Committed(
+                eventType = value.requiredString("eventType") ?: return null,
+                seq = value.requiredLong("seq") ?: return null,
+            )
+        }.getOrNull()
+
+        "abandoned" -> DshAssistantStreamOutcome.Abandoned
+
+        else -> null
+    }
+
+    /**
+     * Converts only text, reasoning, and explicitly pre-sanitized tool summaries. Unknown and
+     * tool-argument stream members remain visible to neither the model nor the UI state.
+     */
+    private fun parseChunk(value: Any?): DshAssistantStreamChunk? {
+        val chunk = value as? JSONObject ?: return null
+        val type = chunk.requiredString("type") ?: return DshAssistantStreamChunk.Ignored
+        return when (type) {
+            "text-delta" -> DshAssistantStreamChunk.Text(
+                blockIndex = chunk.optionalLong("index"),
+                text = chunk.requiredString("text", allowBlank = true) ?: return null,
+            )
+
+            "reasoning-delta" -> DshAssistantStreamChunk.Reasoning(
+                blockIndex = chunk.optionalLong("index"),
+                text = chunk.requiredString("text", allowBlank = true) ?: return null,
+            )
+
+            "tool-summary" -> DshAssistantStreamChunk.ToolSummary(
+                toolName = chunk.optionalString("toolName") ?: chunk.optionalString("name"),
+                summary = chunk.requiredString("summary") ?: return null,
+            )
+
+            else -> DshAssistantStreamChunk.Ignored
+        }
+    }
+
+    private fun JSONObject.requiredString(name: String, allowBlank: Boolean = false): String? {
+        if (!has(name) || isNull(name)) return null
+        val value = opt(name) as? String ?: return null
+        return value.takeIf { allowBlank || it.isNotBlank() }
+    }
+
+    private fun JSONObject.optionalString(name: String): String? {
+        if (!has(name) || isNull(name)) return null
+        return (opt(name) as? String)?.takeIf(String::isNotBlank)
+    }
+
+    private fun JSONObject.requiredLong(name: String): Long? = optionalLong(name)
+
+    private fun JSONObject.optionalLong(name: String): Long? {
+        if (!has(name) || isNull(name)) return null
+        val number = opt(name) as? Number ?: return null
+        val double = number.toDouble()
+        return number.toLong().takeIf { double.isFinite() && double == it.toDouble() }
+    }
+
+    private fun JSONObject.requiredInt(name: String): Int? {
+        val value = optionalLong(name) ?: return null
+        return value.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
     }
 }
 

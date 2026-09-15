@@ -93,8 +93,8 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.regex.Pattern
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.regex.Pattern
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -110,48 +110,85 @@ internal object SshCommandTimeoutRunner {
         }
         val completed = AtomicBoolean(false)
         val closed = AtomicBoolean(false)
+        val startGate = CountDownLatch(1)
         fun closeResources() {
             if (closed.compareAndSet(false, true)) onClose()
         }
-        val timeoutRegistered = CountDownLatch(1)
-        lateinit var future: java.util.concurrent.Future<*>
-        future = executor.submit {
-            try {
-                timeoutRegistered.await()
-                val result = operation()
-                if (completed.compareAndSet(false, true)) {
-                    continuation.resume(result)
-                }
-            } catch (error: Throwable) {
-                if (completed.compareAndSet(false, true)) {
-                    continuation.resumeWithException(error)
-                }
-            } finally {
-                timer.shutdownNow()
-                executor.shutdown()
-            }
+        fun cleanup(interruptWorker: Boolean) {
+            startGate.countDown()
+            timer.shutdownNow()
+            if (interruptWorker) executor.shutdownNow() else executor.shutdown()
         }
+
+        var future: java.util.concurrent.Future<*>? = null
         try {
+            future = executor.submit {
+                try {
+                    startGate.await()
+                    if (completed.get()) return@submit
+                    val result = operation()
+                    if (completed.compareAndSet(false, true)) {
+                        continuation.resume(result)
+                    }
+                } catch (error: Throwable) {
+                    if (completed.compareAndSet(false, true)) {
+                        continuation.resumeWithException(error)
+                    }
+                } finally {
+                    cleanup(interruptWorker = false)
+                }
+            }
+
             timer.schedule({
                 if (!completed.compareAndSet(false, true)) return@schedule
+                val timeout = IOException("SSH command timed out after ${timeoutMillis}ms")
                 try {
                     closeResources()
                 } finally {
-                    future.cancel(true)
-                    continuation.resumeWithException(IOException("SSH command timed out after ${timeoutMillis}ms"))
-                    executor.shutdownNow()
+                    try {
+                        future?.cancel(true)
+                    } finally {
+                        try {
+                            continuation.resumeWithException(timeout)
+                        } finally {
+                            cleanup(interruptWorker = true)
+                        }
+                    }
                 }
             }, timeoutMillis, TimeUnit.MILLISECONDS)
+
             continuation.invokeOnCancellation {
                 if (completed.compareAndSet(false, true)) {
-                    closeResources()
-                    future.cancel(true)
+                    try {
+                        closeResources()
+                    } finally {
+                        try {
+                            future?.cancel(true)
+                        } finally {
+                            cleanup(interruptWorker = true)
+                        }
+                    }
+                } else {
+                    cleanup(interruptWorker = true)
                 }
-                timer.shutdownNow()
-                executor.shutdownNow()
+            }
+        } catch (error: Throwable) {
+            if (completed.compareAndSet(false, true)) {
+                try {
+                    closeResources()
+                } finally {
+                    try {
+                        future?.cancel(true)
+                    } finally {
+                        cleanup(interruptWorker = true)
+                    }
+                }
+                continuation.resumeWithException(error)
+            } else {
+                cleanup(interruptWorker = true)
             }
         } finally {
-            timeoutRegistered.countDown()
+            startGate.countDown()
         }
     }
 }

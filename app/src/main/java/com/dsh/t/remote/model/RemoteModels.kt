@@ -173,10 +173,160 @@ data class DshHistoryEntry(
     val viewJson: String?,
 )
 
+
+/** A safe, process-local assistant-stream baseline returned with the current history window. */
+data class DshAssistantStreamBaseline(
+    val revision: Long,
+    val activeAttempt: DshAssistantStreamAttempt? = null,
+) {
+    init {
+        require(revision >= 0L) { "assistant-stream revision must not be negative" }
+    }
+}
+
+/** One active assistant attempt reconstructed from a history or reconnect baseline. */
+data class DshAssistantStreamAttempt(
+    val attemptId: String,
+    val startedAfterSeq: Long,
+    val turn: Long,
+    val step: Long,
+    val nextIndex: Int,
+    val stream: List<DshAssistantStreamTimedChunk>,
+) {
+    init {
+        require(attemptId.isNotBlank()) { "assistant-stream attempt id must not be blank" }
+        require(startedAfterSeq >= -1L) { "assistant-stream start cursor must be at least -1" }
+        require(turn >= 0L) { "assistant-stream turn must not be negative" }
+        require(step >= 0L) { "assistant-stream step must not be negative" }
+        require(nextIndex >= 0) { "assistant-stream next index must not be negative" }
+        require(stream.size == nextIndex) { "assistant-stream baseline must contain every chunk" }
+    }
+}
+
+/** A safe typed subset of one model stream chunk. Tool arguments never enter this model. */
+sealed interface DshAssistantStreamChunk {
+    val blockIndex: Long?
+
+    data class Text(
+        override val blockIndex: Long?,
+        val text: String,
+    ) : DshAssistantStreamChunk {
+        init {
+            require(blockIndex == null || blockIndex >= 0L) { "assistant-stream block index must not be negative" }
+        }
+    }
+
+    data class Reasoning(
+        override val blockIndex: Long?,
+        val text: String,
+    ) : DshAssistantStreamChunk {
+        init {
+            require(blockIndex == null || blockIndex >= 0L) { "assistant-stream block index must not be negative" }
+        }
+    }
+
+    /** A pre-sanitized tool activity label, with no call arguments or result payload. */
+    data class ToolSummary(
+        val toolName: String?,
+        val summary: String,
+    ) : DshAssistantStreamChunk {
+        override val blockIndex: Long? = null
+    }
+
+    /** A valid non-visible stream member such as usage or a block boundary. */
+    data object Ignored : DshAssistantStreamChunk {
+        override val blockIndex: Long? = null
+    }
+}
+
+data class DshAssistantStreamTimedChunk(
+    val time: Long,
+    val chunk: DshAssistantStreamChunk,
+) {
+    init {
+        require(time >= 0L) { "assistant-stream time must not be negative" }
+    }
+}
+
+sealed interface DshAssistantStreamOutcome {
+    data class Committed(
+        val eventType: String,
+        val seq: Long,
+    ) : DshAssistantStreamOutcome {
+        init {
+            require(eventType == "assistant/message" || eventType == "assistant/attempt") {
+                "assistant-stream settlement type is invalid"
+            }
+            require(seq >= 0L) { "assistant-stream settlement sequence must not be negative" }
+        }
+    }
+
+    data object Abandoned : DshAssistantStreamOutcome
+}
+
+/** Cursorless live assistant frame delivered through the mux channel. */
+sealed interface DshAssistantStreamFrame {
+    val revision: Long
+
+    data class Baseline(
+        val baseline: DshAssistantStreamBaseline,
+    ) : DshAssistantStreamFrame {
+        override val revision: Long = baseline.revision
+    }
+
+    data class Start(
+        override val revision: Long,
+        val attemptId: String,
+        val startedAfterSeq: Long,
+        val turn: Long,
+        val step: Long,
+    ) : DshAssistantStreamFrame {
+        init {
+            require(revision >= 0L) { "assistant-stream revision must not be negative" }
+            require(attemptId.isNotBlank()) { "assistant-stream attempt id must not be blank" }
+            require(startedAfterSeq >= -1L) { "assistant-stream start cursor must be at least -1" }
+            require(turn >= 0L) { "assistant-stream turn must not be negative" }
+            require(step >= 0L) { "assistant-stream step must not be negative" }
+        }
+    }
+
+    data class Chunk(
+        override val revision: Long,
+        val attemptId: String,
+        val index: Int,
+        val time: Long,
+        val chunk: DshAssistantStreamChunk,
+    ) : DshAssistantStreamFrame {
+        init {
+            require(revision >= 0L) { "assistant-stream revision must not be negative" }
+            require(attemptId.isNotBlank()) { "assistant-stream attempt id must not be blank" }
+            require(index >= 0) { "assistant-stream index must not be negative" }
+            require(time >= 0L) { "assistant-stream time must not be negative" }
+        }
+    }
+
+    data class End(
+        override val revision: Long,
+        val attemptId: String,
+        val index: Int,
+        val outcome: DshAssistantStreamOutcome,
+    ) : DshAssistantStreamFrame {
+        init {
+            require(revision >= 0L) { "assistant-stream revision must not be negative" }
+            require(attemptId.isNotBlank()) { "assistant-stream attempt id must not be blank" }
+            require(index >= 0) { "assistant-stream index must not be negative" }
+        }
+    }
+}
+
 data class DshSessionHistory(
     val entries: List<DshHistoryEntry>,
     val hasMore: Boolean,
     val projectionsJson: String?,
+    /** Bound only for v3 responses; cached durable entries never depend on it. */
+    val historyEpoch: String? = null,
+    /** Volatile companion state that must not be persisted with [entries]. */
+    val assistantStream: DshAssistantStreamBaseline? = null,
 )
 
 /** Host-ordered history increment after the last sequence durably applied by this client. */
@@ -197,6 +347,9 @@ data class DshSessionSyncDescription(
     val maxEvents: Int,
     val scanPageMessages: Int,
     val maxScanPages: Int,
+    /** The stable history namespace selected by the mobile-sync negotiation. */
+    val historyEpoch: String = DSH_HISTORY_EPOCH_LEGACY,
+    val historyEpochMode: String = DSH_HISTORY_EPOCH_MODE_LEGACY,
 )
 
 data class DshSessionSyncSnapshotItem(
@@ -211,6 +364,8 @@ data class DshSessionSyncSnapshot(
     val observedAt: Long,
     val sessions: List<DshSessionSyncSnapshotItem>,
     val partial: Boolean = false,
+    val historyEpoch: String = DSH_HISTORY_EPOCH_LEGACY,
+    val historyEpochMode: String = DSH_HISTORY_EPOCH_MODE_LEGACY,
 )
 
 /** One bounded content-search hit. The session id is always returned host-scoped. */
@@ -419,6 +574,7 @@ sealed interface DshResponseResult {
     }
 }
 
+
 /** Business or carrier failure. Raw JSON is retained for diagnostics without re-encoding it. */
 sealed interface DshApiError {
     data class Rpc(
@@ -461,6 +617,11 @@ sealed interface DshApiResult<out T> {
     data class Failure(val error: DshApiError) : DshApiResult<Nothing>
 }
 
+const val DSH_HISTORY_EPOCH_CAPABILITY = "history-epoch-v1"
+const val DSH_HISTORY_EPOCH_LEGACY = "legacy"
+const val DSH_HISTORY_EPOCH_MODE = "epoch"
+const val DSH_HISTORY_EPOCH_MODE_LEGACY = "legacy"
+
 /*
  * v3 mobile-session-sync models are transport-owned and intentionally separate from the v2
  * RPC envelope.
@@ -475,6 +636,10 @@ data class DshSessionSyncV3Description(
     val maxInlineBytes: Int,
     val maxDetailChunkBytes: Int,
     val maxHistoryPages: Int,
+    /** Includes [DSH_HISTORY_EPOCH_CAPABILITY] only when every history response is epoch-bound. */
+    val capabilities: List<String> = emptyList(),
+    val historyEpoch: String? = null,
+    val historyEpochMode: String? = null,
 )
 
 data class DshSessionSyncV3SnapshotItem(
@@ -490,6 +655,8 @@ data class DshSessionSyncV3Snapshot(
     val observedAt: Long,
     val partial: Boolean = false,
     val sessions: List<DshSessionSyncV3SnapshotItem>,
+    val historyEpoch: String? = null,
+    val historyEpochMode: String? = null,
 )
 
 
@@ -500,6 +667,9 @@ data class DshSessionSyncV3Event(
     val time: Long? = null,
     val type: String,
     val bodyJson: String? = null,
+    /** Repeated on every v3 stream frame once the history-baseline control frame is received. */
+    val historyEpoch: String? = null,
+    val historyEpochMode: String? = null,
 ) {
     init {
         require(type.isNotBlank()) { "event type must not be blank" }
@@ -540,7 +710,13 @@ data class DshSessionSyncV3Event(
     }
 }
 
-private val V3_GLOBAL_CONTROL_EVENT_TYPES = setOf(
+/** Global v3 controls are the only mobile stream frames permitted without a session identity. */
+internal val V3_GLOBAL_CONTROL_EVENT_TYPES = setOf(
+    "control/history-baseline",
+    "control/workspace-baseline",
+    "control/workspace-archived",
+    "control/workspace-update",
+    "control/baseline-required",
     "control/stream-error",
     "control/stream-overflow",
 )
@@ -832,6 +1008,8 @@ data class DshSessionSyncV3Delta(
     /** Allow-listed session projections returned alongside the event page. */
     val projectionsJson: String? = null,
     val events: List<DshSessionSyncV3Event>,
+    val historyEpoch: String? = null,
+    val historyEpochMode: String? = null,
 )
 
 data class DshSessionSyncV3HistoryPage(
@@ -843,6 +1021,10 @@ data class DshSessionSyncV3HistoryPage(
     /** Allow-listed session projections returned alongside the history page. */
     val projectionsJson: String? = null,
     val events: List<DshSessionSyncV3Event>,
+    val historyEpoch: String? = null,
+    val historyEpochMode: String? = null,
+    /** Optional current live-attempt baseline requested with a newest-history read. */
+    val assistantStream: DshAssistantStreamBaseline? = null,
 )
 
 /** Address of a bounded detail body, never an opaque server URL or file path. */
@@ -850,11 +1032,14 @@ data class DshDetailsRef(
     val seq: Long,
     val version: Int,
     val field: String? = null,
+    /** Detail addresses are valid only in the history epoch that emitted them. */
+    val historyEpoch: String? = null,
 ) {
     init {
         require(seq >= 0L) { "detail sequence must not be negative" }
         require(version >= 0) { "detail version must not be negative" }
         require(field == null || field.isNotBlank()) { "detail field must not be blank" }
+        require(historyEpoch == null || historyEpoch.isNotBlank()) { "detail history epoch must not be blank" }
     }
 }
 
@@ -870,6 +1055,8 @@ data class DshSessionSyncV3DetailChunk(
     val totalBytes: Int? = null,
     val nextOffset: Int? = null,
     val hasMore: Boolean = nextOffset != null,
+    val historyEpoch: String? = null,
+    val historyEpochMode: String? = null,
 ) {
     init {
         require(sessionId.isNotBlank()) { "sessionId must not be blank" }
@@ -889,4 +1076,7 @@ data class DshSessionSyncNegotiation(
     val v3: DshSessionSyncV3Description? = null,
     val v2: DshSessionSyncDescription? = null,
     val legacyReason: String? = null,
+    val historyEpoch: String = DSH_HISTORY_EPOCH_LEGACY,
+    val historyEpochMode: String = DSH_HISTORY_EPOCH_MODE_LEGACY,
+    val requiresHistoryEpoch: Boolean = false,
 )

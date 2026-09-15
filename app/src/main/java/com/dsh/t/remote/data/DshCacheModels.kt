@@ -70,6 +70,19 @@ data class DshHistoryCacheWrite(
     val fetchedAt: Long = System.currentTimeMillis(),
 )
 
+/** One fresh, cursor-free baseline that can be published with its matching sync state. */
+data class DshHistoryEpochBaseline(
+    val cacheWrite: DshHistoryCacheWrite,
+    val syncState: DshSessionSyncState,
+)
+
+/** Opaque handle for an encrypted, restart-resumable history-epoch replacement. */
+data class DshHistoryEpochPreparation(
+    val hostId: String,
+    val historyEpoch: String,
+    val token: String,
+)
+
 /** Small independently encrypted first-screen payload; its source is verified in the background. */
 data class DshHistoryPreview(
     val hostId: String,
@@ -153,6 +166,8 @@ data class DshHistoryRepairStaging(
     val expectedRevision: String,
     val attemptId: String,
     val pages: List<DshHistoryRepairStagedPage> = emptyList(),
+    /** Active history namespace captured before the first remote repair page is requested. */
+    val historyEpoch: String = "legacy",
 )
 
 sealed interface DshHistoryRepairCommit {

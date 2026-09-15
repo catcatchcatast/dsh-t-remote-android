@@ -60,6 +60,48 @@ class LoopbackDshTransportTest {
     }
 
     @Test
+    fun v3DetailsForwardsExpectedHistoryEpochToLocalServer() = runBlocking {
+        server.createContext("/api/mobile/v3/details") { exchange ->
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("epoch-a", exchange.requestHeaders.getFirst("X-DSH-History-Epoch"))
+            assertTrue(exchange.requestURI.query.orEmpty().contains("sessionId=s-1"))
+            val response = """
+                {"sessionId":"s-1","seq":5,"version":1,"field":"tool.call.arguments","offset":0,"limit":65536,"nextOffset":2,"totalBytes":2,"text":"{}","done":true,"historyEpoch":"epoch-a","historyEpochMode":"epoch"}
+            """.trimIndent().toByteArray()
+            exchange.sendResponseHeaders(200, response.size.toLong())
+            exchange.responseBody.use { it.write(response) }
+        }
+
+        val result = transport.get(
+            "/api/mobile/v3/details?sessionId=s-1&seq=5&version=1&field=tool.call.arguments&offset=0&limit=65536",
+            mapOf("accept" to "application/json", "x-dsh-history-epoch" to "epoch-a"),
+        )
+
+        assertEquals(200, result.statusCode)
+        assertTrue(result.body.contains("\"historyEpoch\":\"epoch-a\""))
+    }
+
+    @Test
+    fun v3EventsForwardsExpectedHistoryEpochToSseServer() = runBlocking {
+        server.createContext("/api/mobile/v3/events") { exchange ->
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("epoch-a", exchange.requestHeaders.getFirst("X-DSH-History-Epoch"))
+            assertTrue(exchange.requestURI.query.orEmpty().contains("sessionId=s-1"))
+            val response = "data: {\"sessionId\":\"s-1\",\"seq\":6,\"time\":123,\"type\":\"tool/result\",\"historyEpoch\":\"epoch-a\",\"historyEpochMode\":\"epoch\"}\n\n".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "text/event-stream; charset=utf-8")
+            exchange.sendResponseHeaders(200, response.size.toLong())
+            exchange.responseBody.use { it.write(response) }
+        }
+
+        val chunks = transport.open(
+            "/api/mobile/v3/events?sessionId=s-1",
+            mapOf("x-dsh-history-epoch" to "epoch-a"),
+        ).toList().joinToString("")
+
+        assertTrue(chunks.contains("data: {\"sessionId\":\"s-1\""))
+    }
+
+    @Test
     fun authenticatedSessionExchangesRootOnceAndSharesCookieAcrossHttpTransports() = runBlocking {
         val rootRequests = AtomicInteger()
         val apiRequests = AtomicInteger()

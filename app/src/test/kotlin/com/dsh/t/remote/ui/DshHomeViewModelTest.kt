@@ -403,6 +403,29 @@ class DshHomeViewModelTest {
     }
 
     @Test
+    fun hydrationReplacesAnOlderPreviewToolFromTheAlreadyLoadedTail() {
+        val originalTool = DshHistoryEntry(
+            """{"seq":1,"type":"tool/call","data":{"callId":"one","name":"luna_quick","detailRef":{"seq":1,"version":2,"field":"tool.call.arguments","historyEpoch":"current-epoch"}}}""",
+            null,
+        )
+        val stalePreviewTool = DshHistoryEntry(
+            """{"seq":1,"type":"tool/call","data":{"callId":"one","name":"luna_quick","detailRef":{"seq":1}}}""",
+            null,
+        )
+        val latest = listOf(originalTool, userEntry(2), assistantEntry(3), userEntry(4), assistantEntry(5), userEntry(6), assistantEntry(7))
+        val hydrated = hydratedCachedHistoryEntries(latest, emptyList())
+        val accumulator = com.dsh.t.remote.ui.conversation.ConversationHistoryAccumulator().apply {
+            append(hydrated)
+            // This is the production first-frame replacement order: full local window first,
+            // then any already-visible entries, including old compact cache representations.
+            append(listOf(stalePreviewTool))
+        }
+        val tool = accumulator.items().filterIsInstance<ConversationItem.ToolCall>().single()
+        assertEquals(DshDetailsRef(1, 2, "tool.call.arguments", "current-epoch"), tool.detailRef)
+        assertEquals((1L..7L).toList(), accumulator.historyEntries().mapNotNull { it.serverSeqForTest() })
+    }
+
+    @Test
     fun hydratedHistoryWindowDoesNotCountInjectedUserMessagesAsRounds() {
         val hydrated = hydratedCachedHistoryEntries(
             latestEntries = listOf(

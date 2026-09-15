@@ -14,6 +14,7 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
@@ -28,6 +29,71 @@ interface DshSensitiveBlobCodec {
     fun encrypt(plaintext: ByteArray, associatedData: ByteArray = ByteArray(0)): ByteArray
 
     fun decrypt(ciphertext: ByteArray, associatedData: ByteArray = ByteArray(0)): ByteArray
+
+    /** Optional read-only proof; codecs without a current-key verifier are never memoized. */
+    fun decryptForReuse(ciphertext: ByteArray, associatedData: ByteArray): DshAuthenticatedBlobRead = DshAuthenticatedBlobRead(decrypt(ciphertext, associatedData), null)
+}
+
+class DshAuthenticatedBlobRead(val plaintext: ByteArray, val proof: DshBlobReadProof?)
+
+interface DshBlobReadProof {
+    /** Throws if the original key is unavailable or the alias now denotes a different key. */
+    fun verify()
+
+    fun clear()
+}
+
+private val READ_PROOF_BODY = "DSH-EPOCH-READ-PROOF-1".toByteArray(Charsets.US_ASCII)
+
+/** Uses only an existing key, including while making the small in-memory verification probe. */
+internal fun DshSensitiveKeyResolver.decryptForReuse(
+    alias: String,
+    ciphertext: ByteArray,
+    associatedData: ByteArray,
+): DshAuthenticatedBlobRead {
+    val cipher = AesGcmSensitiveBlobCodec(resolveForDecryption(alias))
+    // Android 9 key objects identify an alias, not an immutable key ID. Create the probe before
+    // authenticating the source, then check the current alias again before publishing either.
+    val proof = ExistingKeyReadProof(this, alias, cipher.encrypt(READ_PROOF_BODY, associatedData), associatedData.copyOf())
+    var plaintext: ByteArray? = null
+    return try {
+        val authenticated = cipher.decrypt(ciphertext, associatedData)
+        plaintext = authenticated
+        proof.verify()
+        DshAuthenticatedBlobRead(authenticated, proof)
+    } catch (failure: Throwable) {
+        plaintext?.fill(0)
+        proof.clear()
+        throw failure
+    }
+}
+
+/** Stores ciphertext and a resolver, never a SecretKey or a provider holding one. */
+private class ExistingKeyReadProof(
+    private val resolver: DshSensitiveKeyResolver,
+    private val alias: String,
+    private val probe: ByteArray,
+    private val associatedData: ByteArray,
+) : DshBlobReadProof {
+    private var cleared = false
+
+    override fun verify() {
+        if (cleared) throw GeneralSecurityException("cached read proof has been cleared")
+        val plaintext = AesGcmSensitiveBlobCodec(resolver.resolveForDecryption(alias)).decrypt(probe, associatedData)
+        try {
+            if (!MessageDigest.isEqual(plaintext, READ_PROOF_BODY)) {
+                throw GeneralSecurityException("cached read proof is invalid")
+            }
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    override fun clear() {
+        cleared = true
+        probe.fill(0)
+        associatedData.fill(0)
+    }
 }
 
 /** Resolves one alias without allowing decrypt to create a replacement key. */
@@ -73,15 +139,30 @@ class AesGcmSensitiveBlobCodec(
     private val random: SecureRandom = SecureRandom(),
 ) : DshSensitiveBlobCodec {
     override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
+        require(plaintext.size <= Int.MAX_VALUE - MAGIC.size - GCM_IV_BYTES - GCM_TAG_BYTES) {
+            "plaintext is too large"
+        }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         // Android Keystore deliberately rejects caller-provided IVs for GCM encryption when
         // randomized encryption is required. Let the provider generate the IV, then persist it
         // beside the ciphertext so the same format works for both Keystore and JVM keys.
         cipher.init(Cipher.ENCRYPT_MODE, key, random)
         val iv = cipher.iv
-        require(iv.size == GCM_IV_BYTES) { "AES-GCM provider returned an invalid IV" }
-        cipher.updateAAD(associatedData)
-        return MAGIC + iv + cipher.doFinal(plaintext)
+        return try {
+            require(iv.size == GCM_IV_BYTES) { "AES-GCM provider returned an invalid IV" }
+            cipher.updateAAD(associatedData)
+            val encrypted = ByteArray(MAGIC.size + GCM_IV_BYTES + plaintext.size + GCM_TAG_BYTES)
+            MAGIC.copyInto(encrypted)
+            iv.copyInto(encrypted, MAGIC.size)
+            cipher.doFinalChunked(
+                input = plaintext,
+                output = encrypted,
+                outputOffset = MAGIC.size + GCM_IV_BYTES,
+                expectedOutputBytes = plaintext.size + GCM_TAG_BYTES,
+            )
+        } finally {
+            iv.fill(0)
+        }
     }
 
     override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray {
@@ -91,14 +172,74 @@ class AesGcmSensitiveBlobCodec(
         val iv = ciphertext.copyOfRange(ivStart, ivStart + GCM_IV_BYTES)
         val encrypted = ciphertext.copyOfRange(ivStart + GCM_IV_BYTES, ciphertext.size)
         return try {
-            Cipher.getInstance(TRANSFORMATION).apply {
+            val cipher = Cipher.getInstance(TRANSFORMATION).apply {
                 init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
                 updateAAD(associatedData)
-            }.doFinal(encrypted)
+            }
+            val plaintext = ByteArray(encrypted.size - GCM_TAG_BYTES)
+            cipher.doFinalChunked(
+                input = encrypted,
+                output = plaintext,
+                outputOffset = 0,
+                expectedOutputBytes = plaintext.size,
+            )
         } finally {
             iv.fill(0)
             encrypted.fill(0)
         }
+    }
+
+    /**
+     * Feeds bounded input slices to the provider and keeps every output byte private until the
+     * final authentication step succeeds. Some Android Keystore providers truncate one-shot GCM
+     * calls, while the same operation works when the input is supplied through update slices.
+     */
+    private fun Cipher.doFinalChunked(
+        input: ByteArray,
+        output: ByteArray,
+        outputOffset: Int,
+        expectedOutputBytes: Int,
+    ): ByteArray {
+        require(outputOffset in 0..output.size)
+        require(expectedOutputBytes >= 0 && expectedOutputBytes == output.size - outputOffset)
+        var written = outputOffset
+        try {
+            var inputOffset = 0
+            while (inputOffset < input.size) {
+                val inputCount = minOf(CIPHER_UPDATE_CHUNK_BYTES, input.size - inputOffset)
+                val updateOutput = update(input, inputOffset, inputCount)
+                if (updateOutput != null) {
+                    try {
+                        written = appendCipherOutput(output, written, updateOutput)
+                    } finally {
+                        updateOutput.fill(0)
+                    }
+                }
+                inputOffset += inputCount
+            }
+
+            val finalOutput = doFinal()
+            try {
+                written = appendCipherOutput(output, written, finalOutput)
+            } finally {
+                finalOutput.fill(0)
+            }
+            if (written - outputOffset != expectedOutputBytes) {
+                throw GeneralSecurityException("AES-GCM provider returned an unexpected output length")
+            }
+            return output
+        } catch (throwable: Throwable) {
+            output.fill(0)
+            throw throwable
+        }
+    }
+
+    private fun appendCipherOutput(output: ByteArray, written: Int, chunk: ByteArray): Int {
+        if (chunk.size > output.size - written) {
+            throw GeneralSecurityException("AES-GCM provider returned too much output")
+        }
+        chunk.copyInto(output, written)
+        return written + chunk.size
     }
 
     private companion object {
@@ -107,6 +248,7 @@ class AesGcmSensitiveBlobCodec(
         const val GCM_IV_BYTES = 12
         const val GCM_TAG_BYTES = 16
         const val GCM_TAG_BITS = 128
+        const val CIPHER_UPDATE_CHUNK_BYTES = 4096
     }
 }
 
@@ -129,6 +271,8 @@ class AndroidDshSensitiveBlobCodec(
     override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray = AesGcmSensitiveBlobCodec(keyResolver.resolveForEncryption(alias)).encrypt(plaintext, associatedData)
 
     override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray = AesGcmSensitiveBlobCodec(keyResolver.resolveForDecryption(alias)).decrypt(ciphertext, associatedData)
+
+    override fun decryptForReuse(ciphertext: ByteArray, associatedData: ByteArray): DshAuthenticatedBlobRead = keyResolver.decryptForReuse(alias, ciphertext, associatedData)
 
     private fun createKey(): SecretKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).apply {
         init(
@@ -159,6 +303,16 @@ class DshEncryptedBlobStore(
     private val inputStreamFactory: (File) -> InputStream = ::FileInputStream,
 ) {
     private val random = SecureRandom()
+    private data class AuthenticatedEpochEntry(
+        val hostId: String,
+        val decoderOwner: Any,
+        val fingerprint: ByteArray,
+        val encryptedBytes: Int,
+        val proof: DshBlobReadProof,
+        val value: Any,
+    )
+
+    private val authenticatedEpochEntries = LinkedHashMap<String, AuthenticatedEpochEntry>(4, 0.75f, true)
 
     init {
         require(!rootDirectory.exists() || rootDirectory.isDirectory) { "blob root must be a directory" }
@@ -200,6 +354,7 @@ class DshEncryptedBlobStore(
         require(hostId.isNotBlank()) { "hostId must not be blank" }
         require(kind.isNotBlank()) { "kind must not be blank" }
         require(name.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "blob name is not filesystem-safe" }
+        invalidateNamedDecoded(hostId, kind, name)
         val hostPath = encode(hostId)
         val safeKind = kind.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.ifBlank { "blob" }
         val directory = File(rootDirectory, "dsh/v1/$hostPath").also { it.mkdirs() }
@@ -229,6 +384,90 @@ class DshEncryptedBlobStore(
     /** Reads one atomically replaced auxiliary blob without exposing its on-disk reference. */
     @Synchronized
     fun readNamed(hostId: String, kind: String, name: String): ByteArray? = read(hostId, namedReference(hostId, kind, name))
+
+    /**
+     * The epoch manifest alone may reuse an authenticated decoded value. Read/hash/proof/decode
+     * share this monitor and one ciphertext buffer, so an atomic replacement cannot mix them.
+     * decoderOwner must identify one immutable decoder/result type for this store's lifetime.
+     */
+    @Synchronized
+    internal fun <T : Any> readNamedDecoded(
+        hostId: String,
+        kind: String,
+        name: String,
+        decoderOwner: Any,
+        decode: (ByteArray) -> T,
+    ): T? {
+        require(kind == "history-epoch-state" && name == "active") { "only epoch metadata may be memoized" }
+        val reference = namedReference(hostId, kind, name)
+        val file = try {
+            resolve(hostId, reference)
+        } catch (failure: Throwable) {
+            discardAuthenticatedEpoch(reference)
+            throw failure
+        }
+        if (file == null) {
+            discardAuthenticatedEpoch(reference)
+            return null
+        }
+        val encrypted = try {
+            inputStreamFactory(file).use { it.readBytes() }
+        } catch (failure: java.io.IOException) {
+            discardAuthenticatedEpoch(reference)
+            throw failure
+        }
+        try {
+            val fingerprint = MessageDigest.getInstance("SHA-256").digest(encrypted)
+            val cached = authenticatedEpochEntries[reference]
+            if (cached != null && cached.decoderOwner === decoderOwner && MessageDigest.isEqual(cached.fingerprint, fingerprint)) {
+                cached.proof.verify()
+                @Suppress("UNCHECKED_CAST")
+                return cached.value as T
+            }
+            discardAuthenticatedEpoch(reference)
+            val reusableSize = encrypted.size <= 8 * 1024 * 1024
+            val authenticated = if (reusableSize) {
+                codec.decryptForReuse(encrypted, hostId.toByteArray(Charsets.UTF_8))
+            } else {
+                DshAuthenticatedBlobRead(codec.decrypt(encrypted, hostId.toByteArray(Charsets.UTF_8)), null)
+            }
+            try {
+                val value = decode(authenticated.plaintext)
+                val proof = authenticated.proof
+                if (proof != null && reusableSize) {
+                    authenticatedEpochEntries[reference] = AuthenticatedEpochEntry(hostId, decoderOwner, fingerprint, encrypted.size, proof, value)
+                    while (authenticatedEpochEntries.size > 4 || authenticatedEpochEntries.values.sumOf { it.encryptedBytes.toLong() } > 16L * 1024 * 1024) {
+                        discardAuthenticatedEpoch(authenticatedEpochEntries.keys.first())
+                    }
+                } else {
+                    proof?.clear()
+                }
+                return value
+            } catch (failure: Throwable) {
+                authenticated.proof?.clear()
+                throw failure
+            } finally {
+                authenticated.plaintext.fill(0)
+            }
+        } catch (failure: Throwable) {
+            discardAuthenticatedEpoch(reference)
+            throw failure
+        } finally {
+            encrypted.fill(0)
+        }
+    }
+
+    @Synchronized
+    internal fun invalidateNamedDecoded(hostId: String, kind: String, name: String) {
+        discardAuthenticatedEpoch(namedReference(hostId, kind, name))
+    }
+
+    private fun discardAuthenticatedEpoch(reference: String) {
+        authenticatedEpochEntries.remove(reference)?.let {
+            it.proof.clear()
+            it.fingerprint.fill(0)
+        }
+    }
 
     /** Returns the scoped stable reference used by [writeNamed] and [readNamed]. */
     fun namedReference(hostId: String, kind: String, name: String): String {
@@ -402,11 +641,13 @@ class DshEncryptedBlobStore(
 
     @Synchronized
     fun delete(hostId: String, reference: String) {
+        if (authenticatedEpochEntries[reference]?.hostId == hostId) discardAuthenticatedEpoch(reference)
         resolve(hostId, reference)?.let { if (it.exists()) it.delete() }
     }
 
     @Synchronized
     fun deleteHost(hostId: String) {
+        authenticatedEpochEntries.filterValues { it.hostId == hostId }.keys.toList().forEach(::discardAuthenticatedEpoch)
         val directory = File(rootDirectory, "dsh/v1/${encode(hostId)}")
         if (directory.exists()) directory.deleteRecursively()
     }

@@ -1,7 +1,10 @@
 package com.dsh.t.remote.dsh
 
+
 import com.dsh.t.remote.model.DshApiError
 import com.dsh.t.remote.model.DshApiResult
+import com.dsh.t.remote.model.DshAssistantStreamChunk
+import com.dsh.t.remote.model.DshAssistantStreamFrame
 import com.dsh.t.remote.model.DshCommandExecution
 import com.dsh.t.remote.model.DshHostDescription
 import com.dsh.t.remote.model.DshModelSelection
@@ -285,6 +288,17 @@ class DshMobileApiClientTest {
     }
 
     @Test
+    fun muxEvents_bindEpochToSubscribedWatermark() = runBlocking {
+        val subscribed = DshSseParser.parse(
+            flowOf(
+                "data: {\"type\":\"server-request\",\"rpcId\":\"m-epoch\",\"method\":\"session/subscribed\",\"payload\":{\"sessionId\":\"s\",\"lastSeq\":4,\"historyEpoch\":\"epoch-1\"}}\n\n",
+            ),
+        ).toList().single().let(DshMuxEventParser::parse) as DshMuxEvent.SessionSubscribed
+
+        assertEquals("epoch-1", subscribed.historyEpoch)
+    }
+
+    @Test
     fun historyDelta_sendsDurableSequenceCursorAndDecodesHostWatermark() = runBlocking {
         val transport = RecordingHttpTransport(
             HttpTransportResponse(
@@ -393,6 +407,23 @@ class DshMobileApiClientTest {
         assertEquals("s-1", event.sessionId)
         assertEquals("assistant/chunk", JSONObject(event.eventJson).getString("type"))
         assertEquals("assistant", JSONObject(event.viewJson.orEmpty()).getString("label"))
+    }
+
+    @Test
+    fun muxEvents_parseAssistantStreamWithoutRetainingToolArguments() = runBlocking {
+        val parsed = DshSseParser.parse(
+            flowOf(
+                """data: {"type":"server-request","rpcId":"live-1","method":"session/assistant-stream","payload":{"sessionId":"s-1","historyEpoch":"epoch-1","frame":{"type":"chunk","revision":7,"attemptId":"attempt-1","index":0,"time":9,"chunk":{"type":"tool-call-delta","arguments":"do-not-retain"}}}}""" + "\n\n",
+            ),
+        ).toList().single().let(DshMuxEventParser::parse) as DshMuxEvent.AssistantStream
+
+        assertEquals("s-1", parsed.sessionId)
+        assertEquals("epoch-1", parsed.historyEpoch)
+        val frame = parsed.frame as DshAssistantStreamFrame.Chunk
+        assertTrue(frame.chunk is DshAssistantStreamChunk.Ignored)
+        assertEquals("{}", parsed.payloadJson)
+        assertEquals("{}", parsed.rawJson)
+        assertFalse(parsed.toString().contains("do-not-retain"))
     }
 
     @Test

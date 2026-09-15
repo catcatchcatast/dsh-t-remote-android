@@ -14,6 +14,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.dsh.t.remote.connection.HostConnectionPhase
 import com.dsh.t.remote.data.AesGcmSensitiveBlobCodec
 import com.dsh.t.remote.data.DshEncryptedBlobStore
+import com.dsh.t.remote.data.DshHistoryEpochBaseline
+import com.dsh.t.remote.data.DshHistoryEpochPreparation
 import com.dsh.t.remote.data.DshHistoryPage
 import com.dsh.t.remote.data.DshSensitiveBlobCodec
 import com.dsh.t.remote.data.DshSessionCacheRepository
@@ -36,6 +38,7 @@ import com.dsh.t.remote.notification.DshSessionStage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -56,6 +59,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito
+import org.mockito.kotlin.any
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
@@ -1102,6 +1106,97 @@ class SessionSyncCoordinatorTest {
     }
 
     @Test
+    fun v3UnknownCachedCaughtUpSessions_completeBothHostBaselinesWithoutHistory() = runTest {
+        val fixture = Fixture(
+            sessionIds = emptyList(),
+            hostSessionIds = mapOf(
+                "1" to listOf("cached-90"),
+                "2" to listOf("cached-199"),
+            ),
+        )
+        val lastSeqBySession = mapOf("cached-90" to 90L, "cached-199" to 199L)
+        fixture.hostIds.forEach { hostId ->
+            val ref = fixture.refs.single { it.hostId == hostId }
+            val lastSeq = lastSeqBySession.getValue(ref.sessionId)
+            cache.saveHistoryPage(
+                DshHistoryPage(
+                    hostId = ref.hostId.value,
+                    sessionId = ref.sessionId,
+                    pageKey = "latest",
+                    hasMore = false,
+                    entriesJson = entriesJson(listOf(syncEvent(lastSeq))),
+                ),
+            )
+            cache.saveSyncState(
+                DshSessionSyncState(
+                    hostId = ref.hostId.value,
+                    sessionId = ref.sessionId,
+                    lastAppliedSeq = lastSeq,
+                    lastKnownServerSeq = lastSeq,
+                    oldestCachedSeq = lastSeq,
+                    historyComplete = true,
+                    generation = fixture.generation,
+                    baselineEstablished = false,
+                ),
+            )
+            fixture.stubBaselineFor(
+                hostId = hostId,
+                description = DshApiResult.Success(DshSessionSyncDescription(3, "mobile-session-sync-v3", 64, 4, 4)),
+                snapshot = DshApiResult.Success(
+                    DshSessionSyncSnapshot(
+                        protocolVersion = 3,
+                        snapshotId = "cached-unknown-${hostId.value}",
+                        observedAt = 1L,
+                        sessions = listOf(DshSessionSyncSnapshotItem(ref, lastSeq = -1L, authoritative = false)),
+                        partial = true,
+                    ),
+                ),
+            )
+            Mockito.`when`(fixture.runtimes.history(ref, null)).thenReturn(unavailable())
+        }
+        val coordinator = fixture.coordinator(cache, StandardTestDispatcher(testScheduler))
+        try {
+            coordinator.start()
+            runCurrent()
+            runCurrent()
+
+            fixture.hostIds.forEach { hostId ->
+                assertThat(coordinator.pluginStatuses.value[hostId]?.phase)
+                    .isEqualTo(SessionSyncPluginPhase.AVAILABLE)
+            }
+            fixture.refs.forEach { ref ->
+                Mockito.verify(fixture.runtimes, Mockito.never()).history(ref, null)
+                val state = requireNotNull(cache.getSyncState(ref.hostId.value, ref.sessionId))
+                assertThat(state.lastAppliedSeq).isEqualTo(lastSeqBySession.getValue(ref.sessionId))
+                assertThat(state.lastKnownServerSeq).isEqualTo(lastSeqBySession.getValue(ref.sessionId))
+                assertThat(state.baselineSeq).isEqualTo(-1L)
+                assertThat(state.baselineEstablished).isFalse
+            }
+            assertThat(readCoordinatorMap<DshSessionRef, Long>(coordinator, "deferredColdUnknownSessionGenerations"))
+                .containsEntry(fixture.refs.first { it.sessionId == "cached-90" }, fixture.generation)
+                .containsEntry(fixture.refs.first { it.sessionId == "cached-199" }, fixture.generation)
+
+            val selectedRef = fixture.refs.first { it.sessionId == "cached-199" }
+            coordinator.setConversation(selectedRef)
+            runCurrent()
+            assertThat(readCoordinatorMap<DshSessionRef, Long>(coordinator, "deferredColdUnknownSessionGenerations"))
+                .doesNotContainKey(selectedRef)
+                .containsEntry(fixture.refs.first { it.sessionId == "cached-90" }, fixture.generation)
+
+            val liveRef = fixture.refs.first { it.sessionId == "cached-90" }
+            fixture.events.emit(NativeSessionEvent(liveRef, fixture.generation, syncEvent(91L)))
+            runCurrent()
+            testScheduler.advanceTimeBy(16L)
+            runCurrent()
+            assertThat(latestSequences(liveRef)).containsExactly(90L, 91L)
+            assertThat(readCoordinatorMap<DshSessionRef, Long>(coordinator, "deferredColdUnknownSessionGenerations"))
+                .doesNotContainKey(liveRef)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun v3ColdUnknownLiveGap_backfillsOnlyTheAffectedSession() = runTest {
         val fixture = Fixture(sessionIds = listOf("cold", "other"))
         val cold = fixture.refs.first()
@@ -1486,6 +1581,64 @@ class SessionSyncCoordinatorTest {
                 Mockito.mockingDetails(fixture.notifications).invocations
                     .filter { it.method.name == "showSessionStage" && it.arguments[2] == ref && it.arguments[3] == DshSessionStage.FINAL },
             ).hasSize(1)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun currentGenerationHostStreamGapCoalescesAndRecoversFromPersistedCursor() = runTest {
+        val fixture = Fixture(sessionIds = listOf("gap"), generation = 2L)
+        val ref = fixture.refs.single()
+        val initialSnapshot = DshSessionSyncSnapshot(
+            2,
+            "gap-initial",
+            1L,
+            listOf(DshSessionSyncSnapshotItem(ref, lastSeq = 0L, authoritative = true)),
+        )
+        val recoveredSnapshot = initialSnapshot.copy(
+            snapshotId = "gap-recovered",
+            observedAt = 2L,
+            sessions = listOf(DshSessionSyncSnapshotItem(ref, lastSeq = 1L, authoritative = true)),
+        )
+        fixture.stubBaseline(snapshot = DshApiResult.Success(initialSnapshot))
+        fixture.stubHistory(ref, history(syncEvent(0L)))
+        val snapshotCalls = AtomicInteger()
+        Mockito.`when`(fixture.runtimes.sessionSyncSnapshot(fixture.hostId)).thenAnswer {
+            DshApiResult.Success(if (snapshotCalls.incrementAndGet() == 1) initialSnapshot else recoveredSnapshot)
+        }
+        Mockito.`when`(fixture.runtimes.historyDelta(ref, 0L)).thenReturn(
+            DshApiResult.Success(
+                DshSessionDelta(
+                    entries = listOf(syncEvent(1L)),
+                    acknowledgedSeq = 0L,
+                    firstSeq = 1L,
+                    throughSeq = 1L,
+                    lastSeq = 1L,
+                    caughtUp = true,
+                    projectionsJson = null,
+                ),
+            ),
+        )
+        Mockito.`when`(fixture.runtimes.refreshAndAwait(fixture.hostId)).thenReturn(HostRefreshResult.SUCCESS)
+        val coordinator = fixture.coordinator(cache, StandardTestDispatcher(testScheduler))
+        try {
+            coordinator.start()
+            advanceUntilIdle()
+
+            fixture.hostStreamGaps.emit(NativeHostStreamGap(fixture.hostId, fixture.generation))
+            fixture.hostStreamGaps.emit(NativeHostStreamGap(fixture.hostId, fixture.generation))
+            fixture.hostStreamGaps.emit(NativeHostStreamGap(fixture.hostId, fixture.generation - 1L))
+            advanceUntilIdle()
+
+            Mockito.verify(fixture.runtimes, Mockito.times(1)).refreshAndAwait(fixture.hostId)
+            Mockito.verify(fixture.runtimes, Mockito.times(1)).historyDelta(ref, 0L)
+            assertThat(snapshotCalls.get()).isEqualTo(2)
+            assertThat(cache.getSyncState(ref.hostId.value, ref.sessionId)?.lastAppliedSeq).isEqualTo(1L)
+            assertThat(
+                Mockito.mockingDetails(fixture.runtimes).invocations
+                    .filter { it.method.name == "requestReconnect" },
+            ).isEmpty()
         } finally {
             coordinator.close()
         }
@@ -2552,6 +2705,405 @@ class SessionSyncCoordinatorTest {
         }
     }
 
+    @Test
+    fun historyEpochReplacementLeavesOneCachedSessionAndOneHundredColdUnknownSessionsWithinTwoHistoryReads() = runTest {
+        val warmSession = "warm"
+        val coldSessions = (0 until 100).map { index -> "cold-$index" }
+        val fixture = Fixture(sessionIds = listOf(warmSession) + coldSessions)
+        val warmRef = fixture.refs.first { it.sessionId == warmSession }
+        cache.saveHistoryPage(
+            DshHistoryPage(
+                hostId = warmRef.hostId.value,
+                sessionId = warmRef.sessionId,
+                pageKey = "latest",
+                hasMore = false,
+                entriesJson = entriesJson(listOf(syncEvent(1L))),
+            ),
+        )
+        cache.saveSyncState(
+            DshSessionSyncState(
+                hostId = warmRef.hostId.value,
+                sessionId = warmRef.sessionId,
+                lastAppliedSeq = 1L,
+                lastKnownServerSeq = 1L,
+                oldestCachedSeq = 1L,
+                historyComplete = true,
+                generation = fixture.generation,
+                snapshotId = "snapshot-a",
+                baselineSeq = 1L,
+                baselineEstablished = true,
+                lastNotifiedSeq = 1L,
+            ),
+        )
+        fixture.stubBaseline(
+            description = DshApiResult.Success(
+                DshSessionSyncDescription(
+                    protocolVersion = 3,
+                    capability = "mobile-session-sync-v3",
+                    maxEvents = 64,
+                    scanPageMessages = 4,
+                    maxScanPages = 4,
+                    historyEpoch = "epoch-b",
+                    historyEpochMode = "epoch",
+                ),
+            ),
+            snapshot = DshApiResult.Success(
+                DshSessionSyncSnapshot(
+                    protocolVersion = 3,
+                    snapshotId = "snapshot-b",
+                    observedAt = 1L,
+                    partial = true,
+                    historyEpoch = "epoch-b",
+                    historyEpochMode = "epoch",
+                    sessions = fixture.refs.map { ref ->
+                        DshSessionSyncSnapshotItem(
+                            ref = ref,
+                            lastSeq = if (ref == warmRef) 11L else 0L,
+                            authoritative = ref == warmRef,
+                        )
+                    },
+                ),
+            ),
+        )
+        fixture.stubHistory(warmRef, history(syncEvent(10L), syncEvent(11L)))
+        Mockito.`when`(fixture.runtimes.historyDelta(warmRef, 11L)).thenReturn(
+            DshApiResult.Success(
+                DshSessionDelta(
+                    entries = emptyList(),
+                    acknowledgedSeq = 11L,
+                    firstSeq = null,
+                    throughSeq = 11L,
+                    lastSeq = 11L,
+                    caughtUp = true,
+                    projectionsJson = null,
+                ),
+            ),
+        )
+        val coordinator = fixture.coordinator(cache, StandardTestDispatcher(testScheduler))
+        try {
+            coordinator.start()
+            runCurrent()
+            runCurrent()
+
+            val historyCalls = Mockito.mockingDetails(fixture.runtimes).invocations.count { it.method.name == "history" }
+            assertThat(historyCalls).isLessThanOrEqualTo(2)
+            coldSessions.forEach { sessionId ->
+                val ref = DshSessionRef(fixture.hostId, sessionId)
+                Mockito.verify(fixture.runtimes, Mockito.never()).history(ref, null)
+                assertThat(cache.getSyncState(fixture.hostId.value, sessionId)).isNull()
+                assertThat(cache.hasHistoryPage(fixture.hostId.value, sessionId, "latest")).isFalse()
+            }
+            assertThat(cache.activeHistoryEpoch(fixture.hostId.value)).isEqualTo("epoch-b")
+            assertThat(cache.getSyncState(fixture.hostId.value, warmSession)?.lastAppliedSeq).isEqualTo(11L)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun historyResponseThatReturnsAfterEpochReplacementBeginsCannotPersistAnOldCursor() = runTest {
+        val fixture = Fixture(sessionIds = listOf("late"))
+        val ref = fixture.refs.single()
+        val coordinator = fixture.coordinator(cache, StandardTestDispatcher(testScheduler))
+        Mockito.`when`(fixture.runtimes.history(ref, null)).thenAnswer {
+            // The request began under legacy. The server has now announced a replacement before
+            // its old response is returned, so the response must be rejected before persistence.
+            putCoordinatorMap(coordinator, "pendingHistoryEpochs", fixture.hostId, PendingHistoryEpoch(fixture.generation, "epoch-b"))
+            history(syncEvent(7L))
+        }
+        try {
+            assertThat(coordinator.refreshLatestHistory(ref, fixture.generation)).isFalse()
+            assertThat(cache.hasHistoryPage(ref.hostId.value, ref.sessionId, "latest")).isFalse()
+            assertThat(cache.getSyncState(ref.hostId.value, ref.sessionId)).isNull()
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun baselineRetryAfterNegotiatedEpochSnapshotFailureDoesNotUseLegacyCursorOrPersistHistory() = runTest {
+        val fixture = Fixture(sessionIds = listOf("legacy"))
+        val ref = fixture.refs.single()
+        cache.saveHistoryPage(
+            DshHistoryPage(
+                hostId = ref.hostId.value,
+                sessionId = ref.sessionId,
+                pageKey = "latest",
+                hasMore = false,
+                entriesJson = entriesJson(listOf(syncEvent(49_522L))),
+            ),
+        )
+        cache.saveSyncState(
+            DshSessionSyncState(
+                hostId = ref.hostId.value,
+                sessionId = ref.sessionId,
+                lastAppliedSeq = 49_522L,
+                lastKnownServerSeq = 49_523L,
+                oldestCachedSeq = 49_522L,
+                historyComplete = true,
+                generation = fixture.generation,
+            ),
+        )
+        fixture.stubBaseline(
+            description = DshApiResult.Success(
+                DshSessionSyncDescription(
+                    protocolVersion = 3,
+                    capability = "mobile-session-sync-v3",
+                    maxEvents = 64,
+                    scanPageMessages = 4,
+                    maxScanPages = 4,
+                    historyEpoch = "epoch-b",
+                    historyEpochMode = "epoch",
+                ),
+            ),
+            snapshot = DshApiResult.Failure(
+                DshApiError.Transport(statusCode = 500, message = "snapshot failed"),
+            ),
+        )
+        Mockito.`when`(fixture.runtimes.historyDelta(ref, 49_522L)).thenReturn(
+            DshApiResult.Success(
+                DshSessionDelta(
+                    entries = listOf(syncEvent(49_523L)),
+                    acknowledgedSeq = 49_522L,
+                    firstSeq = 49_523L,
+                    throughSeq = 49_523L,
+                    lastSeq = 49_523L,
+                    caughtUp = true,
+                    projectionsJson = null,
+                ),
+            ),
+        )
+        val coordinator = fixture.coordinator(cache, StandardTestDispatcher(testScheduler))
+        coordinator.setConversation(ref)
+        try {
+            coordinator.start()
+            runCurrent()
+
+            Mockito.verify(fixture.runtimes, Mockito.never()).historyDelta(ref, 49_522L)
+            assertThat(cache.activeHistoryEpoch(fixture.hostId.value)).isEqualTo("legacy")
+            assertThat(latestSequences(ref)).containsExactly(49_522L)
+            val state = requireNotNull(cache.getSyncState(ref.hostId.value, ref.sessionId))
+            assertThat(state.lastAppliedSeq).isEqualTo(49_522L)
+            assertThat(state.lastKnownServerSeq).isEqualTo(49_523L)
+            assertThat(cache.listHistoryPageHeaders(ref.hostId.value, ref.sessionId).map { it.pageKey })
+                .containsExactly("latest")
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun reconnectingGenerationClearsOlderPendingEpochWhenAuthoritativeEpochIsAlreadyActive() = runTest {
+        val fixture = Fixture(sessionIds = emptyList(), generation = 1L)
+        val hostId = fixture.hostId
+        val activeEpoch = "epoch-a"
+        val preparation = requireNotNull(cache.beginHistoryEpochReplacement(hostId.value, activeEpoch))
+        assertThat(cache.stageHistoryEpochBaseline(preparation, emptyList())).isTrue()
+        assertThat(cache.commitHistoryEpochBaseline(preparation)).isTrue()
+
+        val generationOneDescription = DshApiResult.Success(
+            DshSessionSyncDescription(
+                protocolVersion = 2,
+                capability = "mobile-session-sync-v2",
+                maxEvents = 64,
+                scanPageMessages = 4,
+                maxScanPages = 4,
+                historyEpoch = "epoch-b",
+                historyEpochMode = "epoch",
+            ),
+        )
+        val generationTwoDescription = DshApiResult.Success(
+            DshSessionSyncDescription(
+                protocolVersion = 2,
+                capability = "mobile-session-sync-v2",
+                maxEvents = 64,
+                scanPageMessages = 4,
+                maxScanPages = 4,
+                historyEpoch = activeEpoch,
+                historyEpochMode = "epoch",
+            ),
+        )
+        val generationTwoSnapshot = DshApiResult.Success(
+            DshSessionSyncSnapshot(
+                protocolVersion = 2,
+                snapshotId = "snapshot-a",
+                observedAt = 2L,
+                sessions = emptyList(),
+                historyEpoch = activeEpoch,
+                historyEpochMode = "epoch",
+            ),
+        )
+        Mockito.`when`(fixture.runtimes.sessionSyncDescription(hostId)).thenAnswer {
+            if (fixture.runtimeFlow.value.hosts.getValue(hostId).generation == 1L) {
+                generationOneDescription
+            } else {
+                generationTwoDescription
+            }
+        }
+        Mockito.`when`(fixture.runtimes.sessionSyncSnapshot(hostId)).thenAnswer {
+            if (fixture.runtimeFlow.value.hosts.getValue(hostId).generation == 1L) {
+                DshApiResult.Failure(DshApiError.Transport(statusCode = 500, message = "generation one snapshot failed"))
+            } else {
+                generationTwoSnapshot
+            }
+        }
+
+        val coordinator = fixture.coordinator(cache, StandardTestDispatcher(testScheduler))
+        try {
+            coordinator.start()
+            runCurrent()
+
+            assertThat(readCoordinatorMap<HostId, PendingHistoryEpoch>(coordinator, "pendingHistoryEpochs"))
+                .containsEntry(hostId, PendingHistoryEpoch(1L, "epoch-b"))
+            readCoordinatorMap<HostId, Job>(coordinator, "baselineRetryJobs")[hostId]?.cancel()
+            runCurrent()
+
+            fixture.reconnect(2L)
+            runCurrent()
+            runCurrent()
+
+            assertThat(readCoordinatorMap<HostId, PendingHistoryEpoch>(coordinator, "pendingHistoryEpochs"))
+                .doesNotContainKey(hostId)
+            assertThat(readCoordinatorMap<HostId, Long>(coordinator, "hostGenerations"))
+                .containsEntry(hostId, 2L)
+            assertThat(cache.activeHistoryEpoch(hostId.value)).isEqualTo(activeEpoch)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun failedEpochBaselineStageKeepsLegacyCursorFencedUntilReplacementCanCommit() = runTest {
+        val fixture = Fixture(sessionIds = listOf("legacy"))
+        val ref = fixture.refs.single()
+        cache.saveHistoryPage(
+            DshHistoryPage(
+                hostId = ref.hostId.value,
+                sessionId = ref.sessionId,
+                pageKey = "latest",
+                hasMore = false,
+                entriesJson = entriesJson(listOf(syncEvent(49_522L))),
+            ),
+        )
+        cache.saveSyncState(
+            DshSessionSyncState(
+                hostId = ref.hostId.value,
+                sessionId = ref.sessionId,
+                lastAppliedSeq = 49_522L,
+                lastKnownServerSeq = 49_523L,
+                oldestCachedSeq = 49_522L,
+                historyComplete = true,
+                generation = fixture.generation,
+            ),
+        )
+        fixture.stubBaseline(
+            description = DshApiResult.Success(
+                DshSessionSyncDescription(
+                    protocolVersion = 3,
+                    capability = "mobile-session-sync-v3",
+                    maxEvents = 64,
+                    scanPageMessages = 4,
+                    maxScanPages = 4,
+                    historyEpoch = "epoch-b",
+                    historyEpochMode = "epoch",
+                ),
+            ),
+            snapshot = DshApiResult.Success(
+                DshSessionSyncSnapshot(
+                    protocolVersion = 3,
+                    snapshotId = "snapshot-b",
+                    observedAt = 1L,
+                    historyEpoch = "epoch-b",
+                    historyEpochMode = "epoch",
+                    sessions = listOf(DshSessionSyncSnapshotItem(ref, lastSeq = 49_523L, authoritative = true)),
+                ),
+            ),
+        )
+        fixture.stubHistory(ref, history(syncEvent(49_523L)))
+        Mockito.`when`(fixture.runtimes.historyDelta(ref, 49_522L)).thenReturn(
+            DshApiResult.Success(
+                DshSessionDelta(
+                    entries = listOf(syncEvent(49_523L)),
+                    acknowledgedSeq = 49_522L,
+                    firstSeq = 49_523L,
+                    throughSeq = 49_523L,
+                    lastSeq = 49_523L,
+                    caughtUp = true,
+                    projectionsJson = null,
+                ),
+            ),
+        )
+        val stagedCache = Mockito.spy(cache)
+        Mockito.doReturn(false).`when`(stagedCache).stageHistoryEpochBaseline(
+            any<DshHistoryEpochPreparation>(),
+            any<List<DshHistoryEpochBaseline>>(),
+        )
+        val coordinator = fixture.coordinator(stagedCache, StandardTestDispatcher(testScheduler))
+        coordinator.setConversation(ref)
+        try {
+            coordinator.start()
+            runCurrent()
+
+            Mockito.verify(stagedCache).stageHistoryEpochBaseline(
+                any<DshHistoryEpochPreparation>(),
+                any<List<DshHistoryEpochBaseline>>(),
+            )
+            Mockito.verify(fixture.runtimes, Mockito.never()).historyDelta(ref, 49_522L)
+            assertThat(cache.activeHistoryEpoch(fixture.hostId.value)).isEqualTo("legacy")
+            assertThat(latestSequences(ref)).containsExactly(49_522L)
+            assertThat(cache.getSyncState(ref.hostId.value, ref.sessionId)?.lastAppliedSeq).isEqualTo(49_522L)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun baselineWithActiveEpochDoesNotClearNewerPendingEpochGate() = runTest {
+        val fixture = Fixture(sessionIds = emptyList())
+        fixture.stubBaseline(
+            snapshot = DshApiResult.Success(
+                DshSessionSyncSnapshot(
+                    protocolVersion = 2,
+                    snapshotId = "legacy-retry",
+                    observedAt = 1L,
+                    sessions = emptyList(),
+                ),
+            ),
+        )
+        val coordinator = fixture.coordinator(cache, StandardTestDispatcher(testScheduler))
+        putCoordinatorMap(coordinator, "pendingHistoryEpochs", fixture.hostId, PendingHistoryEpoch(fixture.generation, "epoch-new"))
+        try {
+            coordinator.start()
+            runCurrent()
+
+            assertThat(readCoordinatorMap<HostId, PendingHistoryEpoch>(coordinator, "pendingHistoryEpochs"))
+                .containsEntry(fixture.hostId, PendingHistoryEpoch(fixture.generation, "epoch-new"))
+            assertThat(readCoordinatorMap<HostId, Long>(coordinator, "hostGenerations"))
+                .doesNotContainKey(fixture.hostId)
+        } finally {
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun repositoryEpochFenceRejectsHistoryResponseWhenCoordinatorGateIsMissing() = runTest {
+        val fixture = Fixture(sessionIds = listOf("late"))
+        val ref = fixture.refs.single()
+        val coordinator = fixture.coordinator(cache, StandardTestDispatcher(testScheduler))
+        Mockito.`when`(fixture.runtimes.history(ref, null)).thenReturn(
+            history(syncEvent(7L)),
+        )
+        try {
+            assertThat(cache.beginHistoryEpochReplacement(fixture.hostId.value, "epoch-b")).isNotNull()
+
+            assertThat(coordinator.refreshLatestHistory(ref, fixture.generation)).isFalse()
+            assertThat(cache.hasHistoryPage(ref.hostId.value, ref.sessionId, "latest")).isFalse()
+            assertThat(cache.getSyncState(ref.hostId.value, ref.sessionId)).isNull()
+        } finally {
+            coordinator.close()
+        }
+    }
+
     private fun stageNotifications(fixture: Fixture, ref: DshSessionRef, stage: DshSessionStage) = Mockito.mockingDetails(fixture.notifications).invocations.filter {
         it.method.name == "showSessionStage" && it.arguments[2] == ref && it.arguments[3] == stage
     }
@@ -2633,6 +3185,7 @@ class SessionSyncCoordinatorTest {
         val events = MutableSharedFlow<NativeSessionEvent>(extraBufferCapacity = 64)
         val watermarks = MutableSharedFlow<NativeSessionWatermark>(extraBufferCapacity = 64)
         val streamFailures = MutableSharedFlow<NativeSessionStreamFailure>(extraBufferCapacity = 64)
+        val hostStreamGaps = MutableSharedFlow<NativeHostStreamGap>(extraBufferCapacity = 64)
 
         init {
             Mockito.`when`(hosts.observeHosts()).thenReturn(hostFlow)
@@ -2640,6 +3193,7 @@ class SessionSyncCoordinatorTest {
             Mockito.`when`(runtimes.sessionEvents).thenReturn(events)
             Mockito.`when`(runtimes.sessionWatermarks).thenReturn(watermarks)
             Mockito.`when`(runtimes.sessionStreamFailures).thenReturn(streamFailures)
+            Mockito.`when`(runtimes.hostStreamGaps).thenReturn(hostStreamGaps)
         }
 
         suspend fun stubBaseline(

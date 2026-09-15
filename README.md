@@ -1,152 +1,146 @@
-# DSH T-remote
+# DSH T-remote — Android client
 
-[简体中文](README.zh.md)
+**DeepSeek Harness mobile client · native conversations · SSH · Tailscale**
 
-> **Current release: DSH 0.1.2 Preview**
->
-> Compatible with DeepSeek Harness `0.1.2-rc.1`. DSH 0.1.5 adaptation is in progress; it is not supported yet, and no release date is promised.
+[简体中文](README.zh.md) · [Host setup](docs/host-setup.zh.md) · [Build guide](docs/development.md) · [Releases](https://github.com/catcatchcatast/dsh-t-remote-android/releases) · [Remote plugins](https://github.com/catcatchcatast/dsh-remote-hosts)
 
-DSH T-remote is a native Android 8+ client for operating DeepSeek Harness (DSH) across multiple computers. It combines a DSH conversation client, an SSH terminal, and an embedded userspace Tailscale connection in one app. Each computer keeps its own DSH runtime, account, workspaces, sessions, and tasks.
+Work with DSH tasks on your computers from a native Android interface. DSH T-remote combines multi-host conversations, approvals, questions, encrypted local history, a real SSH terminal, and an embedded userspace Tailscale connection.
 
-[Download the preview APK](https://github.com/catcatchcatast/dsh-t-remote-android/releases/tag/v0.1.2-preview) · [Host setup](docs/host-setup.zh.md) · [Architecture](docs/architecture.md) · [Remote plugins](https://github.com/catcatchcatast/dsh-remote-hosts)
+This is a community client, not an official DeepSeek product. Models and tasks run on the selected computer; the app uses that host's DSH installation and configured providers.
 
-The published APK is an OSS debug-signed preview for testing. Its package name is `com.dsh.t.remote.debug`, and it is distributed outside app stores.
+## Version status — read before downloading
+
+| Component | Version / target | Status |
+| --- | --- | --- |
+| Current source | DSH `0.1.5-rc.2` | Adapted preview source; new public APK pending |
+| Publication build defaults | `1.10.7-135-publication`, code `11007135` | Source metadata, not an already published APK |
+| Existing `v0.1.2-preview` APK | `1.10.7-121-publication-oss`, DSH `0.1.2-rc.1` | Older OSS debug-signed prerelease |
+| Android baseline | Android 8 / API 26 or later | Device behavior still requires validation |
+| Retained runtime compatibility | `0.1.2-rc.1` | Source paths retained; validate the matching adapter set |
+| Other DSH versions | Including stable 0.1.5 | Compatibility not claimed |
+
+**The old Release APK is not the current rc.2 source build.** Build the current source for rc.2, or wait for matching preview downloads. Published debug builds use `com.dsh.t.remote.debug` and are intended for testing; production signing material is external.
+
+## A phone client for work that stays on the host
+
+- Start or revisit a task while your project files and model execution stay on the selected computer.
+- Read output, reasoning, and tool summaries; approve a pending action or answer a structured question.
+- Queue a message, steer an active run, or cancel it without switching to a remote Web page.
+- Reopen locally cached content when a host is offline, and use the same host route for a real SSH terminal.
+
+![DSH T-remote connection and cache overview](docs/assets/readme/overview.drawio.svg)
+
+*Conceptual architecture diagram, not a screenshot or performance measurement. All labels are generic; no personal host, account, device, or session is shown.*
 
 ## Project advantages
 
-- **Native Android interface.** Conversations, project navigation, approvals, questions, model selection, notifications, and terminals are rendered locally with Jetpack Compose rather than a remote Web page.
-- **Multiple independent hosts.** Windows and Linux computers keep separate connection state, projects, sessions, drafts, caches, and terminals.
-- **Private network path.** The app can reach hosts through embedded userspace `tsnet` or a normal SSH route while DSH remains on the computer's loopback address.
-- **Fast conversation reopening.** Encrypted local previews provide readable cached content first, then recent history and network updates are merged in sequence.
-- **Lower default transfer cost.** Tool cards load a safe summary by default; complete parameters, output, and diffs are fetched only when the user opens the details.
-- **Task continuity.** Closing the app or losing the phone connection does not stop a task running on the host. Reconnection resumes from the persisted event sequence.
-- **Failure isolation.** One offline host, broken session, or failed detail page does not invalidate other hosts or conversations.
-- **Integrated SSH terminal.** The same host identity and route can open real terminal sessions without mixing terminal ownership between computers.
+| Design choice | Benefit |
+| --- | --- |
+| Native Jetpack Compose interface | Conversation navigation, controls, and rendering happen on the phone rather than inside a remote WebView. |
+| Independent host identities | Connection state, projects, sessions, drafts, caches, and terminals retain their owning host. |
+| SSH with embedded userspace Tailnet | Reach a verified host directly or over Tailscale; the embedded node does not take over other apps' traffic with Android `VpnService`. |
+| Cached content first | A local encrypted preview can appear before recent history is filled in and network updates are merged. |
+| Tool details on demand | Read normal text and reasoning while leaving full tool parameters/output/diffs unloaded until clicked. |
+| Persisted sequence synchronization | Resume confirmed gaps after reconnect; closing the phone client does not itself stop a host task. |
+
+Performance depends on device, cache preparation, history size, and host/network conditions. These mechanisms do not establish a 300ms first-readable guarantee.
 
 ## Feature list
 
-| Feature | What the user gets | 0.1.2 Preview |
-| --- | --- | --- |
-| Host management | Add, edit, connect, disconnect, and distinguish multiple SSH/DSH hosts. | Available |
-| Embedded Tailnet | Sign in to a userspace Tailscale node without Android `VpnService` or taking over other app traffic. | Available |
-| SSH authentication | Ed25519 key generation, Android Keystore protection, host fingerprint confirmation, and per-host authentication. | Available |
-| Workspace and session browser | Browse host-owned projects and sessions, group by project or time, search, rename, branch, archive, and create sessions. | Available |
-| Native conversation timeline | Display user/assistant text, reasoning, Markdown, tool summaries, goals, todos, and sub-agent attribution. | Available |
-| Sending and intervention | Send, queue, steer, edit queued input, remove queued input, and cancel an active run. | Available |
-| Approvals | Show the context required for a decision and handle approve/deny state consistently across clients. | Available |
-| Structured questions | Answer step by step, skip a question, use free text, and retain sending/success/failure feedback. | Available |
-| Model selection | Read the host model catalog and preserve selection state per session using the compatible rc.1 contract. | Available |
-| Tool details on demand | Keep tool cards collapsed; fetch only the selected parameters, result, output, or diff page. | Available |
-| Encrypted local cache | Cache conversation history, first-screen previews, drafts, and bounded tool-detail pages without inserting secrets into logs. | Available |
-| Incremental synchronization | Listen for new host events globally, recover confirmed sequence gaps, deduplicate events, and avoid eager cold-history loading. | Available |
-| Background updates | Continue permitted synchronization and notifications for active, non-archived work while respecting the app's background setting. | Available |
-| Notifications | Separate historical catch-up from live notifications, redact lock-screen content, and open the owning host/session. | Available |
-| SSH terminals | Run multiple real PTY sessions across multiple hosts with stable host and terminal identity. | Available |
-| Attachments and transfers | Keep draft and historical attachments separate and support resumable, verified transfers where the host capability is available. | Available |
-| Offline behavior | Read cached conversation and tool-detail pages; report unavailable uncached content instead of showing an empty success state. | Available |
+Capabilities below are implemented in the source preview. Host capabilities, permissions, Android background restrictions, and the matching remote adapters determine availability.
 
-## Connection architecture
-
-```text
-DSH T-remote (Android)
-       |
-       +---- embedded userspace Tailnet ----+
-       |                                     |
-       +---- direct network route -----------+--> SSH host verification
-                                                   |
-                                                   +--> real SSH terminal
-                                                   |
-                                                   +--> loopback forward
-                                                        127.0.0.1:<dshPort>
-                                                               |
-                                                               v
-                                                        DSH 0.1.2-rc.1
-```
-
-The app is an API client. It contains no WebView, iframe, remote DSH page, or Web-mode switch. If a configured DSH endpoint is absent, the client may run only the fixed `dsh web-background --host 127.0.0.1 --port <validated-port>` bootstrap command over the authenticated host connection.
-
-## Current release
-
-| Item | Value |
+| Area | Capabilities |
 | --- | --- |
-| Release | `v0.1.2-preview` |
-| Compatible DSH runtime | `0.1.2-rc.1` |
-| Minimum Android | Android 8 / API 26 |
-| APK version | `1.10.7-121-publication-oss` |
-| APK package | `com.dsh.t.remote.debug` |
-| Signing | Standard Android debug certificate, APK Signature Scheme v2 |
-| Native ABIs | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` |
-| License | Apache-2.0 with retained ConnectBot and third-party notices |
+| Hosts and connection | Add/edit hosts, connect/disconnect, choose the owning host, confirm SSH fingerprints, and use public-key authentication with protected private keys. |
+| Embedded Tailscale | Sign in to a userspace Tailnet node and route app connections through it; a normal direct SSH path is also supported. |
+| Projects and sessions | Browse by project or time, search, create, rename, branch, archive, and retain host ownership. Newer project activity and sessions appear first. |
+| Conversation timeline | User/assistant text, streaming output, reasoning, Markdown, tool summaries, goals/todos, and sub-agent attribution. |
+| Input and task control | Send, queue, steer, edit/remove queued input, cancel a run, and restore local drafts. |
+| Approval and questions | Decision context remains automatic; approve/deny, cross-client resolution, stepwise answers, skip, and free-text alternatives. |
+| Models | Read the selected host's catalog and retain per-session selection using the negotiated runtime contract. |
+| Tool details | Collapsed by default; click to read the selected parameter/result/output/diff page, cache it encrypted, and page further explicitly. |
+| Local cache and offline reads | Encrypted history, previews, text bodies, drafts, and bounded detail pages. Uncached offline content reports unavailable rather than a successful empty result. |
+| Background synchronization | One global event feed per host for non-archived sessions, confirmed gap recovery, deduplication, and persisted sequence state. Subject to the background setting and OS restrictions. |
+| Notifications | Distinguish historical catch-up from live completion/interactions, redact lock-screen content, and open the owning conversation. |
+| SSH terminal | Real PTY channels, multiple terminal sessions, stable host/terminal identity. |
+| Attachments and files | Keep draft attachments separate from historical attachments; transfer/resume/verification behavior depends on advertised host support. |
 
-The preview APK is intended for sideloaded testing. Production signing material is external and is not part of this repository.
+### What loads automatically
 
-## Next release work
+Normal chat text and reasoning load normally. Tool cards receive the name, short operation description, status, duration, and error summary. Full arguments, commands, raw output, and code differences load only after a click. Required approval context is an exception: it is provided automatically so the user can decide.
 
-The next published work focuses on DSH 0.1.5 compatibility:
+Downloaded detail pages use a bounded encrypted cache (default total **128 MiB**) and can be read offline when present. Reopening a conversation keeps tool cards folded and does not automatically download all remaining pages.
 
-- adapt session events, history, interactions, approvals, questions, model selection, and host capability discovery to confirmed 0.1.5 interfaces;
-- update the embedded compatibility packages after the matching remote-host release is validated;
-- retain the current native interface, encrypted-cache behavior, host isolation, and tool-detail-on-demand boundary;
-- publish a new tested APK, third-party license archive, source provenance, and SHA-256 checksums.
+### What changed for rc.2
 
-The current app does not support DSH 0.1.5. No additional product features or release date are announced.
+- Runtime negotiation, history epochs, and mobile assistant-stream adaptation.
+- Chunked authenticated encryption and history-epoch fences.
+- Draft persistence moved away from the main-thread blocking path.
+- Coalesced host-summary writes and deferred already-caught-up cold sessions that previously stalled synchronization.
 
-## Quick start
+The current snapshot's 36 imported code/test files were checked against the development source, retaining anonymized test fixtures. This public snapshot has not been rebuilt or installed in the current synchronization round; development results do not replace complete public-release acceptance. See [SOURCE_SNAPSHOT.md](SOURCE_SNAPSHOT.md).
 
-### Requirements
+## Install and connect
 
-- Android 8 or later
-- a target Windows or Linux computer with OpenSSH Server
-- DSH `0.1.2-rc.1` installed and authenticated on each target computer
-- a verified SSH host fingerprint and public-key login
-- Tailscale on the target computers when using the embedded Tailnet route
+### Choose a compatible combination
 
-### Install and connect
+For the existing old APK, use the [`v0.1.2-preview` release](https://github.com/catcatchcatast/dsh-t-remote-android/releases/tag/v0.1.2-preview) and its documented rc.1 host adapters. Verify the SHA-256 sidecar before installation.
 
-1. Download the APK and `.sha256` sidecar from the current Release.
-2. Verify the APK checksum before sideloading it.
-3. Start the embedded Tailnet or choose an existing direct SSH route.
-4. Generate an Ed25519 key in the app and install only its public key on each target host.
-5. Add the host with its SSH route and DSH loopback port.
-6. Open a terminal first and confirm the expected host identity.
-7. Connect DSH, choose that host on the Sessions screen, and open a project.
+For current rc.2 source, build below and install matching [Remote Hosts source packages](https://github.com/catcatchcatast/dsh-remote-hosts). Do not combine the old APK/download manifests with new source and assume compatibility.
 
-The full Windows and Ubuntu walkthrough is in [docs/host-setup.zh.md](docs/host-setup.zh.md).
+### Host requirements and flow
 
-## Build and test
+1. Prepare an Android 8+ phone and a Windows or Linux computer with OpenSSH Server and authenticated DSH.
+2. Keep DSH on the host loopback address. Independently verify the SSH host fingerprint and prepare public-key login.
+3. If using the embedded Tailnet, install Tailscale on the target computers and sign the phone's embedded node into the appropriate network.
+4. Generate an Ed25519 key in the app and install only its public key on the host.
+5. Add the host's SSH route and DSH port, then test a terminal connection to confirm the expected host.
+6. Connect DSH, select that host, and open a project/session. Enable background synchronization only when wanted, and check OS background permissions.
 
-The repository includes the Gradle Wrapper and pinned Go bridge dependencies. See [docs/development.md](docs/development.md) for the Android SDK, JDK, Go, gomobile, and signing setup.
+Detailed walkthrough: [host setup](docs/host-setup.zh.md). Connection/security model: [architecture](docs/architecture.md) and [security](docs/security.md).
+
+## Build and verify
+
+The repository includes the full Android source, Gradle Wrapper, Go bridge source, and pinned dependencies. You need JDK 17, the SDK/NDK versions in [the build guide](docs/development.md), and Go as declared in `tailscale-bridge/go.mod`.
+
+First prepare the pinned legacy bootstrap archive with `tools/prepare-plugin-assets.ps1`; it remains a separate fallback, not the rc.2 host package set. Then:
 
 ```powershell
+Push-Location tailscale-bridge
+go test ./...
+.\build-aar.ps1
+Pop-Location
 .\gradlew.bat :app:assembleOssDebug
 ```
 
-Release signing is supplied through external Gradle properties. Keystores, passwords, `local.properties`, APKs, logs, and machine-specific paths must stay outside Git history.
+Gradle `preBuild` also invokes the bridge build. The explicit sequence above separates bridge failures from app failures. Publication versions are overridable Gradle properties and do not require private development tags. Release signing is supplied externally; never commit signing material or `local.properties`.
 
-Important source areas:
+## Next publication work and current limits
 
-| Path | Purpose |
+- Build a new OSS debug preview APK from the final sanitized source, with matching remote packages.
+- Verify the APK, all native ABIs, embedded archives, signature, privacy, NOTICE, and third-party licenses.
+- Publish SHA-256 checksums and source provenance after coordinated compatibility checks.
+
+Complete old-cache gap recovery, consistently low first-screen latency, and all network/background/endurance scenarios are not claimed accepted. A cached preview is not the complete history or a synchronization cursor. No new product feature or release date is promised.
+
+## Repository guide
+
+| Path | Responsibility |
 | --- | --- |
-| `app/src/main` | Android app, Compose UI, persistence, synchronization, DSH client, and terminal integration. |
-| `tailscale-bridge` | Pinned Go/tsnet bridge and encrypted state store. |
-| `tools/prepare-plugin-assets.ps1` | Verifies the pinned compatibility archive before placing it in the generated Android resource location. |
-| `docs` | Architecture, setup, security, development, and third-party licenses. |
-| `tools` | Build and host-setup helpers using example-only defaults. |
+| `app/src/main` | Compose UI, persistence, DSH protocol, synchronization, and terminals. |
+| `app/src/test`, `app/src/sharedTest` | Synthetic protocol/cache/UI regression tests. |
+| `tailscale-bridge` | Go/tsnet bridge, state storage, and locked Go dependencies. |
+| `tools/prepare-plugin-assets.ps1` | Verify and prepare the separate legacy fallback archive. |
+| `docs` | Setup, architecture, security, build, and third-party licensing. |
 
-## Security and privacy
+## Support, privacy, and license
 
-- DSH remains bound to the target host's loopback address.
-- SSH host keys must be independently verified; a changed fingerprint is a hard failure.
-- Private keys are protected by Android Keystore and are not exported by the documented flow.
-- Cached DSH data and embedded Tailnet state use encrypted local storage.
-- Public issues must not contain credentials, authorization URLs, real IP addresses, hostnames, device serial numbers, private logs, signing material, or conversation content.
+Ordinary support: [GitHub Issues](https://github.com/catcatchcatast/dsh-t-remote-android/issues). Private diagnostics and security reports: [catcatchcatast@gmail.com](mailto:catcatchcatast@gmail.com).
 
-Use [GitHub Issues](https://github.com/catcatchcatast/dsh-t-remote-android/issues) for ordinary support. Send private logs and security reports to `catcatchcatast@gmail.com`; see [SECURITY.md](SECURITY.md), [SUPPORT.md](SUPPORT.md), and [docs/security.md](docs/security.md).
+Keep tokens, authorization URLs, private keys, real IPs/hostnames, serial numbers, signing data, and conversation content out of public issues and screenshots. The app keeps cached DSH data and embedded Tailnet state encrypted; independently verify host-key changes.
 
-## Contribution, release, and license
+[CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [SUPPORT.md](SUPPORT.md) · [Release requirements](RELEASES.md)
 
-Contribution rules are in [CONTRIBUTING.md](CONTRIBUTING.md). APKs and license archives are published in [GitHub Releases](https://github.com/catcatchcatast/dsh-t-remote-android/releases) with SHA-256 checksums; see [RELEASES.md](RELEASES.md).
+Project-owned code uses **Apache-2.0**. ConnectBot and other third-party components retain their copyright and license terms: [LICENSE](LICENSE), [NOTICE](NOTICE), [third-party licenses](docs/third-party-licenses.md).
 
-Project-owned code is Apache-2.0. ConnectBot and other third-party components retain their original copyright and license terms; see [LICENSE](LICENSE), [NOTICE](NOTICE), and [third-party licenses](docs/third-party-licenses.md).
-
-Search terms: DeepSeek Harness, DSH, Android client, mobile client, remote hosts, remote plugin, multi-host, SSH, Tailscale; DSH 安卓客户端, DSH 手机端, 多主机客户端.
+Companion project: [DSH Remote Hosts](https://github.com/catcatchcatast/dsh-remote-hosts). Search keywords: DSH 安卓客户端、DSH 手机端、多主机客户端、DeepSeek Harness Android client、mobile client、SSH、Tailscale.
