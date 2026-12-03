@@ -213,38 +213,16 @@ fun EmbeddedTailnetScreen(
     onClose: () -> Unit,
     viewModel: EmbeddedTailnetViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    val meshPeers by viewModel.meshPeers.collectAsStateWithLifecycle()
-    val meshBadges by viewModel.meshBadges.collectAsStateWithLifecycle()
     val colors = DsTheme.colors
     val context = LocalContext.current
 
     var scannerOpen by remember { mutableStateOf(false) }
     var manualExpanded by remember { mutableStateOf(false) }
     var pairingBusy by remember { mutableStateOf(false) }
-    var restartingId by remember { mutableStateOf<String?>(null) }
-    var confirmDeletePeer by remember { mutableStateOf<PeerEndpoint?>(null) }
-    var confirmRestartPeer by remember { mutableStateOf<PeerEndpoint?>(null) }
-
-    // Collapsible manual/debug fields
-    var debugUri by remember { mutableStateOf("") }
-    var manualId by remember { mutableStateOf("") }
-    var manualLabel by remember { mutableStateOf("") }
-    var manualUrl by remember { mutableStateOf("") }
-    var manualToken by remember { mutableStateOf("") }
 
     BackHandler(onBack = {
         if (scannerOpen) scannerOpen = false else onClose()
     })
-
-    LaunchedEffect(state.state) {
-        if (state.state == "starting" || state.state == "needs_login" || state.state == "needs_machine_auth") {
-            while (true) {
-                delay(2000)
-                viewModel.refresh()
-            }
-        }
-    }
 
     if (scannerOpen) {
         QrScanSheet(
@@ -300,113 +278,127 @@ fun EmbeddedTailnetScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(DsSpacing.medium),
             ) {
-                // 1. Primary card: Paired computers (scan to add, one-tap restart/delete with confirm)
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.bgLayer1,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(DsSpacing.comfortable),
-                        verticalArrangement = Arrangement.spacedBy(DsSpacing.small),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "已配对电脑",
-                                style = DsType.std14Strong,
-                                color = colors.labelPrimary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            DsButton(
-                                text = if (pairingBusy) "配对中…" else "扫码添加",
-                                onClick = { scannerOpen = true },
-                                enabled = !pairingBusy,
-                                icon = Icons.Default.QrCodeScanner,
-                                size = DsButtonSize.Small,
-                            )
-                        }
+                DirectScanConnectCards(
+                    viewModel = viewModel,
+                    pairingBusy = pairingBusy,
+                    onPairingBusyChange = { pairingBusy = it },
+                    manualExpanded = manualExpanded,
+                    onManualExpandedChange = { manualExpanded = it },
+                    onOpenScanner = { scannerOpen = true },
+                    onConnected = onClose,
+                )
+            }
+        }
+    }
+}
 
-                        if (meshPeers.isEmpty()) {
-                            Text(
-                                "在电脑端 DSH 设置 → 远程主机点击“手机扫码配对”，扫码即可自动完成配置，无需手动输入。",
-                                style = DsType.small13,
-                                color = colors.labelSecondary,
-                            )
-                        } else {
-                            meshPeers.forEachIndexed { idx, peer ->
-                                if (idx > 0) HorizontalDivider(color = colors.borderL1)
-                                val badgeState = meshBadges[peer.id]?.state ?: PeerConnectionState.OFFLINE
-                                val dotColor = when (badgeState) {
-                                    PeerConnectionState.CONNECTED -> Color(0xFF22C55E)
-                                    PeerConnectionState.CONNECTING -> Color(0xFFF59E0B)
-                                    PeerConnectionState.OFFLINE -> colors.labelTertiary
-                                }
-                                val isRestarting = restartingId == peer.id
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(dotColor),
-                                    )
-                                    Text(
-                                        text = peer.label,
-                                        style = DsType.std14,
-                                        color = colors.labelPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    DsButton(
-                                        text = if (isRestarting) "重启中" else "重启",
-                                        onClick = { confirmRestartPeer = peer },
-                                        enabled = !isRestarting,
-                                        variant = DsButtonVariant.Outline,
-                                        size = DsButtonSize.Small,
-                                        icon = Icons.Default.Refresh,
-                                    )
-                                    DsIconButton(
-                                        icon = Icons.Default.DeleteOutline,
-                                        contentDescription = "删除 ${peer.label}",
-                                        onClick = { confirmDeletePeer = peer },
-                                        tint = colors.error,
-                                        iconSize = 18.dp,
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(DsSpacing.small)) {
-                                DsButton(
-                                    text = "连接全部电脑",
-                                    onClick = { viewModel.connectMesh(onStarted = onClose) },
-                                    size = DsButtonSize.Small,
-                                )
-                            }
-                        }
+/**
+ * Reusable minimalist cards for QR pairing, paired computer list (with Restart + Delete confirms),
+ * embedded Tailscale toggle, and collapsed manual debug pairing. Used both on the Connect screen's
+ * "扫码" tab and inside Settings → 电脑直连.
+ */
+@Composable
+fun DirectScanConnectCards(
+    viewModel: EmbeddedTailnetViewModel,
+    pairingBusy: Boolean,
+    onPairingBusyChange: (Boolean) -> Unit,
+    manualExpanded: Boolean,
+    onManualExpandedChange: (Boolean) -> Unit,
+    onOpenScanner: () -> Unit,
+    onConnected: () -> Unit = {},
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val meshPeers by viewModel.meshPeers.collectAsStateWithLifecycle()
+    val meshBadges by viewModel.meshBadges.collectAsStateWithLifecycle()
+    val colors = DsTheme.colors
+    val context = LocalContext.current
+
+    var restartingId by remember { mutableStateOf<String?>(null) }
+    var confirmDeletePeer by remember { mutableStateOf<PeerEndpoint?>(null) }
+    var confirmRestartPeer by remember { mutableStateOf<PeerEndpoint?>(null) }
+
+    // Collapsible manual/debug fields
+    var debugUri by remember { mutableStateOf("") }
+    var manualId by remember { mutableStateOf("") }
+    var manualLabel by remember { mutableStateOf("") }
+    var manualUrl by remember { mutableStateOf("") }
+    var manualToken by remember { mutableStateOf("") }
+
+    LaunchedEffect(state.state) {
+        if (state.state == "starting" || state.state == "needs_login" || state.state == "needs_machine_auth") {
+            while (true) {
+                delay(2000)
+                viewModel.refresh()
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(DsSpacing.medium),
+    ) {
+        // 1. Primary card: QR scan & paired computers
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.bgLayer1,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(DsSpacing.comfortable),
+                verticalArrangement = Arrangement.spacedBy(DsSpacing.small),
+            ) {
+                if (meshPeers.isEmpty()) {
+                    Text(
+                        "扫码连接电脑",
+                        style = DsType.std14Strong,
+                        color = colors.labelPrimary,
+                    )
+                    Text(
+                        "在电脑端 DSH 设置 → 远程主机点击“手机扫码配对”，扫码即可自动完成配置，无需手动输入。",
+                        style = DsType.small13,
+                        color = colors.labelSecondary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    DsButton(
+                        text = if (pairingBusy) "配对中…" else "扫码添加电脑",
+                        onClick = onOpenScanner,
+                        enabled = !pairingBusy,
+                        icon = Icons.Default.QrCodeScanner,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "已配对电脑",
+                            style = DsType.std14Strong,
+                            color = colors.labelPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        DsButton(
+                            text = if (pairingBusy) "配对中…" else "扫码添加",
+                            onClick = onOpenScanner,
+                            enabled = !pairingBusy,
+                            icon = Icons.Default.QrCodeScanner,
+                            size = DsButtonSize.Small,
+                        )
                     }
-                }
 
-                // 2. Compact Embedded Tailnet status card
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.bgLayer1,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(DsSpacing.comfortable),
-                        verticalArrangement = Arrangement.spacedBy(DsSpacing.small),
-                    ) {
+                    meshPeers.forEachIndexed { idx, peer ->
+                        if (idx > 0) HorizontalDivider(color = colors.borderL1)
+                        val badgeState = meshBadges[peer.id]?.state ?: PeerConnectionState.OFFLINE
+                        val dotColor = when (badgeState) {
+                            PeerConnectionState.CONNECTED -> Color(0xFF22C55E)
+                            PeerConnectionState.CONNECTING -> Color(0xFFF59E0B)
+                            PeerConnectionState.OFFLINE -> colors.labelTertiary
+                        }
+                        val isRestarting = restartingId == peer.id
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -414,189 +406,243 @@ fun EmbeddedTailnetScreen(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(if (state.proxyReady) Color(0xFF22C55E) else colors.labelTertiary),
+                                    .background(dotColor),
                             )
                             Text(
-                                "内置 Tailscale",
-                                style = DsType.std14Strong,
+                                text = peer.label,
+                                style = DsType.std14,
                                 color = colors.labelPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text(
-                                if (state.proxyReady) "运行中" else state.state,
-                                style = DsType.caption11,
-                                color = if (state.proxyReady) Color(0xFF22C55E) else colors.labelTertiary,
-                            )
-                        }
-                        if (state.ips.isNotEmpty()) {
-                            Text(state.ips.first(), style = DsType.caption11, color = colors.labelTertiary)
-                        }
-                        state.error?.let { err ->
-                            Text(err, style = DsType.small13, color = colors.warnLabel)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(DsSpacing.small)) {
-                            if (state.state == "stopped") {
-                                DsButton(
-                                    text = if (state.busy) "启动中…" else "启动",
-                                    onClick = { viewModel.start() },
-                                    enabled = !state.busy,
-                                    size = DsButtonSize.Small,
-                                )
-                            } else {
-                                DsButton(
-                                    text = "刷新",
-                                    onClick = { viewModel.refresh() },
-                                    enabled = !state.busy,
-                                    variant = DsButtonVariant.Outline,
-                                    size = DsButtonSize.Small,
-                                )
-                                DsButton(
-                                    text = "停止",
-                                    onClick = { viewModel.stop() },
-                                    enabled = !state.busy,
-                                    variant = DsButtonVariant.Outline,
-                                    size = DsButtonSize.Small,
-                                )
-                                DsButton(
-                                    text = "退出账号",
-                                    onClick = { viewModel.logout() },
-                                    enabled = !state.busy,
-                                    variant = DsButtonVariant.Danger,
-                                    size = DsButtonSize.Small,
-                                )
-                            }
-                        }
-                        state.authUrl?.let { url ->
                             DsButton(
-                                text = "在浏览器登录 Tailscale",
-                                onClick = {
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                },
+                                text = if (isRestarting) "重启中" else "重启",
+                                onClick = { confirmRestartPeer = peer },
+                                enabled = !isRestarting,
+                                variant = DsButtonVariant.Outline,
                                 size = DsButtonSize.Small,
+                                icon = Icons.Default.Refresh,
+                            )
+                            DsIconButton(
+                                icon = Icons.Default.DeleteOutline,
+                                contentDescription = "删除 ${peer.label}",
+                                onClick = { confirmDeletePeer = peer },
+                                tint = colors.error,
+                                iconSize = 18.dp,
                             )
                         }
-                        HorizontalDivider(color = colors.borderL1)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "打开应用时自动启动 Tailscale",
-                                style = DsType.small13,
-                                color = colors.labelSecondary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(
-                                checked = state.autoStart,
-                                onCheckedChange = { viewModel.setAutoStart(it) },
-                            )
-                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    DsButton(
+                        text = "连接全部电脑",
+                        onClick = { viewModel.connectMesh(onStarted = onConnected) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        // 2. Compact Embedded Tailnet status card
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.bgLayer1,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(DsSpacing.comfortable),
+                verticalArrangement = Arrangement.spacedBy(DsSpacing.small),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (state.proxyReady) Color(0xFF22C55E) else colors.labelTertiary),
+                    )
+                    Text(
+                        "内置 Tailscale",
+                        style = DsType.std14Strong,
+                        color = colors.labelPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (state.proxyReady) "运行中" else state.state,
+                        style = DsType.caption11,
+                        color = if (state.proxyReady) Color(0xFF22C55E) else colors.labelTertiary,
+                    )
+                }
+                if (state.ips.isNotEmpty()) {
+                    Text(state.ips.first(), style = DsType.caption11, color = colors.labelTertiary)
+                }
+                state.error?.let { err ->
+                    Text(err, style = DsType.small13, color = colors.warnLabel)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(DsSpacing.small)) {
+                    if (state.state == "stopped") {
+                        DsButton(
+                            text = if (state.busy) "启动中…" else "启动",
+                            onClick = { viewModel.start() },
+                            enabled = !state.busy,
+                            size = DsButtonSize.Small,
+                        )
+                    } else {
+                        DsButton(
+                            text = "刷新",
+                            onClick = { viewModel.refresh() },
+                            enabled = !state.busy,
+                            variant = DsButtonVariant.Outline,
+                            size = DsButtonSize.Small,
+                        )
+                        DsButton(
+                            text = "停止",
+                            onClick = { viewModel.stop() },
+                            enabled = !state.busy,
+                            variant = DsButtonVariant.Outline,
+                            size = DsButtonSize.Small,
+                        )
+                        DsButton(
+                            text = "退出账号",
+                            onClick = { viewModel.logout() },
+                            enabled = !state.busy,
+                            variant = DsButtonVariant.Danger,
+                            size = DsButtonSize.Small,
+                        )
                     }
                 }
-
-                // 3. Collapsible Manual / Debug Pairing section (hidden by default)
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.bgLayer1,
+                state.authUrl?.let { url ->
+                    DsButton(
+                        text = "在浏览器登录 Tailscale",
+                        onClick = {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        },
+                        size = DsButtonSize.Small,
+                    )
+                }
+                HorizontalDivider(color = colors.borderL1)
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(DsSpacing.comfortable),
-                        verticalArrangement = Arrangement.spacedBy(DsSpacing.small),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { manualExpanded = !manualExpanded }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "手动配对（调试）",
-                                style = DsType.small13,
-                                color = colors.labelSecondary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = if (manualExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = colors.labelTertiary,
-                            )
-                        }
-                        if (manualExpanded) {
-                            OutlinedTextField(
-                                value = debugUri,
-                                onValueChange = { debugUri = it },
-                                label = { Text("粘贴配对链接 (dsh-peer://...)", style = DsType.caption11) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            DsButton(
-                                text = "解析链接并配对",
-                                onClick = {
-                                    pairingBusy = true
-                                    viewModel.pairFromQr(debugUri) { res ->
-                                        pairingBusy = false
-                                        res.onSuccess { peer ->
-                                            debugUri = ""
-                                            Toast.makeText(context, "已配对 ${peer.label}", Toast.LENGTH_SHORT).show()
-                                        }.onFailure { err ->
-                                            Toast.makeText(context, err.message ?: "链接解析失败", Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                },
-                                enabled = debugUri.isNotBlank() && !pairingBusy,
-                                variant = DsButtonVariant.Outline,
-                                size = DsButtonSize.Small,
-                            )
-                            HorizontalDivider(color = colors.borderL1)
-                            OutlinedTextField(
-                                value = manualLabel,
-                                onValueChange = { manualLabel = it },
-                                label = { Text("显示名称（如 Laptop）", style = DsType.caption11) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = manualId,
-                                onValueChange = { manualId = it },
-                                label = { Text("主机 ID（选填，自动生成）", style = DsType.caption11) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = manualUrl,
-                                onValueChange = { manualUrl = it },
-                                label = { Text("地址（https://...:58942）", style = DsType.caption11) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = manualToken,
-                                onValueChange = { manualToken = it },
-                                label = { Text("Bearer Token", style = DsType.caption11) },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            DsButton(
-                                text = "手动添加并连接",
-                                onClick = {
-                                    viewModel.addManualPeer(manualId, manualLabel, manualUrl, manualToken) {
-                                        manualId = ""
-                                        manualLabel = ""
-                                        manualUrl = ""
-                                        manualToken = ""
-                                        Toast.makeText(context, "已添加电脑", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                enabled = manualUrl.startsWith("http://") || manualUrl.startsWith("https://"),
-                                variant = DsButtonVariant.Outline,
-                                size = DsButtonSize.Small,
-                            )
-                        }
-                    }
+                    Text(
+                        "打开应用时自动启动 Tailscale",
+                        style = DsType.small13,
+                        color = colors.labelSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = state.autoStart,
+                        onCheckedChange = { viewModel.setAutoStart(it) },
+                    )
+                }
+            }
+        }
+
+        // 3. Collapsible Manual / Debug Pairing section (hidden by default)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.bgLayer1,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(DsSpacing.comfortable),
+                verticalArrangement = Arrangement.spacedBy(DsSpacing.small),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onManualExpandedChange(!manualExpanded) }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "手动配对（调试）",
+                        style = DsType.small13,
+                        color = colors.labelSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (manualExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.labelTertiary,
+                    )
+                }
+                if (manualExpanded) {
+                    OutlinedTextField(
+                        value = debugUri,
+                        onValueChange = { debugUri = it },
+                        label = { Text("粘贴配对链接 (dsh-peer://...)", style = DsType.caption11) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    DsButton(
+                        text = "解析链接并配对",
+                        onClick = {
+                            onPairingBusyChange(true)
+                            viewModel.pairFromQr(debugUri) { res ->
+                                onPairingBusyChange(false)
+                                res.onSuccess { peer ->
+                                    debugUri = ""
+                                    Toast.makeText(context, "已配对 ${peer.label}", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "链接解析失败", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        enabled = debugUri.isNotBlank() && !pairingBusy,
+                        variant = DsButtonVariant.Outline,
+                        size = DsButtonSize.Small,
+                    )
+                    HorizontalDivider(color = colors.borderL1)
+                    OutlinedTextField(
+                        value = manualLabel,
+                        onValueChange = { manualLabel = it },
+                        label = { Text("显示名称（如 Laptop）", style = DsType.caption11) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = manualId,
+                        onValueChange = { manualId = it },
+                        label = { Text("主机 ID（选填，自动生成）", style = DsType.caption11) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = manualUrl,
+                        onValueChange = { manualUrl = it },
+                        label = { Text("地址（https://...:58942）", style = DsType.caption11) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = manualToken,
+                        onValueChange = { manualToken = it },
+                        label = { Text("Bearer Token", style = DsType.caption11) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    DsButton(
+                        text = "手动添加并连接",
+                        onClick = {
+                            viewModel.addManualPeer(manualId, manualLabel, manualUrl, manualToken) {
+                                manualId = ""
+                                manualLabel = ""
+                                manualUrl = ""
+                                manualToken = ""
+                                Toast.makeText(context, "已添加电脑", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        enabled = manualUrl.startsWith("http://") || manualUrl.startsWith("https://"),
+                        variant = DsButtonVariant.Outline,
+                        size = DsButtonSize.Small,
+                    )
                 }
             }
         }

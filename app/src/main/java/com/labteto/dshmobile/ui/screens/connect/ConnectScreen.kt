@@ -1,11 +1,14 @@
 package com.labteto.dshmobile.ui.screens.connect
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -19,6 +22,9 @@ import com.labteto.dshmobile.runtime.RuntimeAction
 import com.labteto.dshmobile.runtime.RuntimeState
 import com.labteto.dshmobile.runtime.nextPort
 import com.labteto.dshmobile.runtime.termuxSectionStartsOpen
+import com.labteto.dshmobile.tailnet.DirectScanConnectCards
+import com.labteto.dshmobile.tailnet.EmbeddedTailnetViewModel
+import com.labteto.dshmobile.ui.screens.pair.QrScanSheet
 import com.labteto.dshmobile.ui.screens.runtime.BuiltInHarnessCard
 import com.labteto.dshmobile.ui.screens.runtime.RuntimeControlPage
 import com.labteto.dshmobile.ui.screens.runtime.RuntimeSetupPage
@@ -45,10 +51,38 @@ fun ConnectScreen(
     onOpenSettings: () -> Unit,
     onPair: (prefillUrl: String?) -> Unit,
     viewModel: ConnectViewModel = hiltViewModel(),
+    tailnetViewModel: EmbeddedTailnetViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val controller = viewModel.controller
     val context = LocalContext.current
+    var scannerOpen by rememberSaveable { mutableStateOf(false) }
+    var manualExpanded by rememberSaveable { mutableStateOf(false) }
+    var pairingBusy by remember { mutableStateOf(false) }
+
+    if (scannerOpen) {
+        BackHandler { scannerOpen = false }
+        QrScanSheet(
+            onClose = { scannerOpen = false },
+            onTypeCode = {
+                scannerOpen = false
+                manualExpanded = true
+            },
+            onDecoded = { raw ->
+                scannerOpen = false
+                pairingBusy = true
+                tailnetViewModel.pairFromQr(raw) { res ->
+                    pairingBusy = false
+                    res.onSuccess { peer ->
+                        Toast.makeText(context, "已配对并连接 ${peer.label}", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "配对失败", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+        )
+        return
+    }
     // Also fires when the screen comes back from pairing, settings or a dropped connection, because
     // each of those removes this screen from composition. The view model outlives it, so without
     // this a Recent row keeps whatever verdict it was last given — "unavailable" included.
@@ -139,6 +173,17 @@ fun ConnectScreen(
             }
         },
         onBuiltInAction = { action -> builtInAction(action) { it() } },
+        directScanTabLabel = "扫码",
+        directScanTab = {
+            DirectScanConnectCards(
+                viewModel = tailnetViewModel,
+                pairingBusy = pairingBusy,
+                onPairingBusyChange = { pairingBusy = it },
+                manualExpanded = manualExpanded,
+                onManualExpandedChange = { manualExpanded = it },
+                onOpenScanner = { scannerOpen = true },
+            )
+        },
     )
 
     if (setupOpen && state.builtIn.supported) {

@@ -196,6 +196,12 @@ fun ConnectContent(
      * space...). Only called where [ConnectUiState.builtIn] is supported, so iOS never sees it.
      */
     onBuiltInAction: (RuntimeAction) -> Unit = {},
+    /**
+     * Optional simplified second tab replacing LAN + Relay on Android: keeps only "This phone"
+     * and a clean direct QR scan/peer-management tab.
+     */
+    directScanTabLabel: String? = null,
+    directScanTab: (@Composable () -> Unit)? = null,
 ) {
     val colors = DsTheme.colors
     val haptics = rememberDsHaptics()
@@ -278,6 +284,8 @@ fun ConnectContent(
                         loopbackCard = loopbackCard,
                         onForgetRequest = { forgetTarget = it },
                         onBuiltInAction = onBuiltInAction,
+                        directScanTabLabel = directScanTabLabel,
+                        directScanTab = directScanTab,
                     )
                     ConnectSurface.Connecting -> ConnectConnectingSurface(
                         stage = state.stage,
@@ -371,10 +379,14 @@ private fun ConnectForm(
     loopbackCard: @Composable (recordAttempt: (() -> Unit) -> Unit) -> Unit,
     onForgetRequest: (HostConfig) -> Unit,
     onBuiltInAction: (RuntimeAction) -> Unit,
+    directScanTabLabel: String? = null,
+    directScanTab: (@Composable () -> Unit)? = null,
 ) {
     val colors = DsTheme.colors
     val haptics = rememberDsHaptics()
     var autoExpanded by rememberSaveable { mutableStateOf(false) }
+    val simplifiedScan = directScanTab != null
+    val effectiveMode = if (simplifiedScan && state.mode != ConnectMode.LOOPBACK) ConnectMode.LAN else state.mode
 
     Column(Modifier.fillMaxSize()) {
         Column(
@@ -386,19 +398,23 @@ private fun ConnectForm(
                 .padding(top = DsSpacing.large, bottom = DsSpacing.large),
             verticalArrangement = Arrangement.spacedBy(DsSpacing.large),
         ) {
-            ConnectHeader(mode = state.mode, onOpenSettings = onOpenSettings.takeIf { features.settings })
+            ConnectHeader(mode = effectiveMode, onOpenSettings = onOpenSettings.takeIf { features.settings })
 
             // A switch with one choice on it is not a switch: a platform that offers only the local
             // network (iOS, for now) shows no control and no empty tabs.
             val segments = buildList {
                 if (features.thisPhone) add(DsSegment(ConnectMode.LOOPBACK, stringResource(Res.string.connect_mode_loopback)))
-                add(DsSegment(ConnectMode.LAN, stringResource(Res.string.connect_mode_lan)))
-                if (features.relay) add(DsSegment(ConnectMode.RELAY, stringResource(Res.string.connect_mode_relay)))
+                if (simplifiedScan) {
+                    add(DsSegment(ConnectMode.LAN, directScanTabLabel ?: "扫码"))
+                } else {
+                    add(DsSegment(ConnectMode.LAN, stringResource(Res.string.connect_mode_lan)))
+                    if (features.relay) add(DsSegment(ConnectMode.RELAY, stringResource(Res.string.connect_mode_relay)))
+                }
             }
             if (segments.size > 1) {
                 DsSegmented(
                     segments = segments,
-                    selectedKey = state.mode,
+                    selectedKey = effectiveMode,
                     onSelect = controller::setMode,
                     role = Role.Tab,
                     // Three parts of one decision, so each gets a third of the track. Two label lines
@@ -414,7 +430,7 @@ private fun ConnectForm(
             // direction of the tab that was picked, so switching reads as moving along the segmented
             // control above rather than as the page being rebuilt under the thumb.
             AnimatedContent(
-                targetState = state.mode,
+                targetState = effectiveMode,
                 transitionSpec = {
                     val order = listOf(ConnectMode.LOOPBACK, ConnectMode.LAN, ConnectMode.RELAY)
                     val forward = order.indexOf(targetState) >= order.indexOf(initialState)
@@ -434,6 +450,9 @@ private fun ConnectForm(
             ) { mode ->
                 val modeRelay = mode == ConnectMode.RELAY
                 val modeLoopback = mode == ConnectMode.LOOPBACK
+                if (simplifiedScan && !modeLoopback) {
+                    directScanTab?.invoke()
+                } else {
                 Column(verticalArrangement = Arrangement.spacedBy(DsSpacing.large)) {
                     ModeNotice(mode = mode, onPair = onPair, builtIn = state.builtIn.supported)
 
@@ -505,21 +524,24 @@ private fun ConnectForm(
                         InlineFailureCard(body = failureBody(failure, state.attempted.orEmpty()))
                     }
                 }
+                }
             }
         }
 
-        ConnectBottomBar(
-            state = state,
-            mode = state.mode,
-            host = host,
-            paired = paired,
-            relayMode = relayMode,
-            loopbackMode = loopbackMode,
-            recordAttempt = recordAttempt,
-            onPair = onPair,
-            controller = controller,
-            onBuiltInAction = onBuiltInAction,
-        )
+        if (!simplifiedScan || loopbackMode) {
+            ConnectBottomBar(
+                state = state,
+                mode = effectiveMode,
+                host = host,
+                paired = paired,
+                relayMode = relayMode,
+                loopbackMode = loopbackMode,
+                recordAttempt = recordAttempt,
+                onPair = onPair,
+                controller = controller,
+                onBuiltInAction = onBuiltInAction,
+            )
+        }
     }
 }
 
