@@ -103,7 +103,12 @@ class AndroidConnectNetwork(
         useTls: Boolean,
         config: HostConfig?,
         basePath: String,
-    ): ProbeOutcome = discovery.probeOutcome(host, port, timeouts, preflight, useTls, config, basePath)
+    ): ProbeOutcome {
+        if (host.equals(com.labteto.dshmobile.tailnet.PeerMeshManager.MESH_VIRTUAL_HOST, ignoreCase = true)) {
+            return ProbeOutcome.Reachable(null)
+        }
+        return discovery.probeOutcome(host, port, timeouts, preflight, useTls, config, basePath)
+    }
 
     override suspend fun scan(
         ports: List<Int>,

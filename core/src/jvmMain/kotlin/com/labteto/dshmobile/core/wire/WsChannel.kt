@@ -34,6 +34,7 @@ open class WsChannel(
     private val sink: WsChannelSink,
     private val authorization: String? = null,
     private val cookie: String? = null,
+    private val extraHeaders: Map<String, String> = emptyMap(),
 ) : MuxSocket {
     @Volatile
     private var webSocket: WebSocket? = null
@@ -78,6 +79,7 @@ open class WsChannel(
             .url(url)
             .authorized(authorization)
             .cookied(cookie)
+            .withExtraHeaders(extraHeaders)
             .build()
         webSocket = client.newWebSocket(request, listener)
     }

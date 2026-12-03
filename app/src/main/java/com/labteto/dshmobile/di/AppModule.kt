@@ -31,8 +31,56 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
+    fun provideOkHttpClient(
+        tailnetManager: com.labteto.dshmobile.tailnet.TailnetManager,
+    ): OkHttpClient = OkHttpClient.Builder()
+        .proxySelector(object : java.net.ProxySelector() {
+            private val fallback = java.net.ProxySelector.getDefault()
+            override fun select(uri: java.net.URI?): List<java.net.Proxy> {
+                val host = uri?.host?.trim()?.lowercase()?.removeSuffix(".") ?: ""
+                if (host.endsWith(".ts.net") ||
+                    com.labteto.dshmobile.tailnet.TailnetRoutingSocketFactory.isTailnetHostLiteral(host) ||
+                    tailnetManager.resolveTailnetAddresses(host) != null
+                ) {
+                    return listOf(java.net.Proxy.NO_PROXY)
+                }
+                return fallback?.select(uri) ?: listOf(java.net.Proxy.NO_PROXY)
+            }
+            override fun connectFailed(uri: java.net.URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) {
+                fallback?.connectFailed(uri, sa, ioe)
+            }
+        })
+        .dns(object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                tailnetManager.resolveTailnetAddressesBlocking(hostname)?.let { return it }
+                if (hostname.trim().lowercase().removeSuffix(".").endsWith(".ts.net")) {
+                    throw java.net.UnknownHostException("Embedded Tailscale did not resolve $hostname")
+                }
+                return okhttp3.Dns.SYSTEM.lookup(hostname)
+            }
+        })
+        .socketFactory(com.labteto.dshmobile.tailnet.TailnetRoutingSocketFactory(tailnetManager))
+        .eventListener(object : okhttp3.EventListener() {
+            override fun dnsEnd(call: okhttp3.Call, domainName: String, inetAddressList: List<java.net.InetAddress>) {
+                android.util.Log.i("DshNetDiag", "dnsEnd host=$domainName addrs=$inetAddressList")
+            }
+            override fun connectFailed(
+                call: okhttp3.Call,
+                inetSocketAddress: java.net.InetSocketAddress,
+                proxy: java.net.Proxy,
+                protocol: okhttp3.Protocol?,
+                ioe: java.io.IOException,
+            ) {
+                android.util.Log.w("DshNetDiag", "connectFailed addr=$inetSocketAddress err=${ioe.javaClass.name}: ${ioe.message} cause=${ioe.cause?.javaClass?.name}: ${ioe.cause?.message}")
+            }
+            override fun secureConnectEnd(call: okhttp3.Call, handshake: okhttp3.Handshake?) {
+                android.util.Log.i("DshNetDiag", "secureConnectEnd tls=${handshake?.tlsVersion} cipher=${handshake?.cipherSuite}")
+            }
+            override fun callFailed(call: okhttp3.Call, ioe: java.io.IOException) {
+                android.util.Log.w("DshNetDiag", "callFailed host=${call.request().url.host}:${call.request().url.port} err=${ioe.javaClass.name}: ${ioe.message} cause=${ioe.cause?.javaClass?.name}: ${ioe.cause?.message}")
+            }
+        })
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
@@ -56,5 +104,8 @@ object AppModule {
         @ApplicationContext context: Context,
         connection: ConnectionManager,
         hostsStore: HostsStore,
-    ): SessionStore = SessionStore(AndroidStorePlatform(context), connection, hostsStore)
+        peerMeshManager: com.labteto.dshmobile.tailnet.PeerMeshManager,
+    ): SessionStore = SessionStore(AndroidStorePlatform(context), connection, hostsStore).also { store ->
+        peerMeshManager.bindActiveHostProvider { store.activeHostId.value }
+    }
 }

@@ -196,7 +196,7 @@ fun subagentEntriesFromCatalog(value: JsonElement?, running: (String) -> Boolean
 @Serializable
 data class SubagentCatalog(
     @SerialName("entries") val entries: List<SubagentListEntry> = emptyList(),
-    @SerialName("parentAvailable") val parentAvailable: Boolean,
+    @SerialName("parentAvailable") val parentAvailable: Boolean = true,
 )
 
 /** Durable parent/child address that selects subagent transport in the client. */

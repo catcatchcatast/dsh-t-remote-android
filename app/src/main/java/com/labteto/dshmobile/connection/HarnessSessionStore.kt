@@ -38,6 +38,7 @@ import javax.inject.Singleton
 class HarnessSessionStore @Inject constructor(
     private val dataStore: DataStore<Preferences>,
     private val okHttpClient: OkHttpClient,
+    private val peerMeshManager: com.labteto.dshmobile.tailnet.PeerMeshManager,
 ) : HarnessSignIn {
     private val serializer = MapSerializer(String.serializer(), String.serializer())
 
@@ -53,6 +54,12 @@ class HarnessSessionStore @Inject constructor(
     override suspend fun pair(hostId: String, baseUrl: String, tokenInput: String): SessionExchange {
         val token = HarnessSession.tokenFrom(tokenInput)
             ?: return SessionExchange.Refused(0)
+        if (baseUrl.contains(com.labteto.dshmobile.tailnet.PeerMeshManager.MESH_VIRTUAL_HOST, ignoreCase = true)) {
+            peerMeshManager.saveBearerToken(token)
+            val cookie = "dsh-auth-mesh=1"
+            write(sessions() + (hostId to cookie))
+            return SessionExchange.Granted(cookie)
+        }
         val outcome = HarnessSession.exchange(baseUrl, token, okHttpClient)
         if (outcome is SessionExchange.Granted) {
             write(sessions() + (hostId to outcome.cookie))

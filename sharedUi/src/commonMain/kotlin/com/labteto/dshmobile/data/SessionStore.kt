@@ -586,6 +586,9 @@ class SessionStore(
     private val _currentSessionId = MutableStateFlow<String?>(null)
     val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
 
+    private val _activeHostId = MutableStateFlow<String?>(null)
+    val activeHostId: StateFlow<String?> = _activeHostId.asStateFlow()
+
     private val _searchResults = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val searchResults: StateFlow<List<Pair<String, String>>> = _searchResults.asStateFlow()
 
@@ -1665,14 +1668,24 @@ class SessionStore(
 
     private fun setRunning(sessionId: String, running: Boolean) {
         synchronized(lock) {
+            val prevRunning = runningBySession[sessionId]
             runningBySession[sessionId] = running
-            sessionRows[sessionId]?.let { if (it.running != running) sessionRows[sessionId] = it.copy(running = running) }
+            var rowChanged = false
+            sessionRows[sessionId]?.let {
+                if (it.running != running) {
+                    sessionRows[sessionId] = it.copy(running = running)
+                    rowChanged = true
+                }
+            }
             // A session that is running has been prompted, whether or not the prompt was ours.
-            if (running) markEngagedLocked(sessionId)
-            if (sessionId == currentId) rebuildCurrentLocked()
-            // A child's own status is what says whether it is running; the catalog only lists it.
-            else publishCatalogSubagentsLocked()
-            emitSessionsLocked()
+            if (running && markEngagedLocked(sessionId)) rowChanged = true
+            if (sessionId == currentId) {
+                if (prevRunning != running) rebuildCurrentLocked()
+            } else {
+                // A child's own status is what says whether it is running; the catalog only lists it.
+                if (prevRunning != running) publishCatalogSubagentsLocked()
+            }
+            if (rowChanged) emitSessionsLocked()
         }
     }
 
@@ -1684,6 +1697,7 @@ class SessionStore(
             // hidden here after its first message, because only the open session ever heard that.
             engagedSessions.add(sessionId)
             val row = sessionRows[sessionId] ?: return@synchronized
+            if (row.updatedAt == updatedAt && !row.blank) return@synchronized
             sessionRows[sessionId] = row.copy(updatedAt = updatedAt).engaged()
             emitSessionsLocked()
         }
@@ -1692,17 +1706,26 @@ class SessionStore(
     private fun setBlank(sessionId: String, blank: Boolean) {
         synchronized(lock) {
             if (!blank) engagedSessions.add(sessionId)
-            sessionRows[sessionId]?.let { if (it.blank != blank) sessionRows[sessionId] = it.copy(blank = blank) }
+            var changed = false
+            sessionRows[sessionId]?.let {
+                if (it.blank != blank) {
+                    sessionRows[sessionId] = it.copy(blank = blank)
+                    changed = true
+                }
+            }
             if (sessionId == currentId) currentBlank = blank
-            emitSessionsLocked()
+            if (changed) emitSessionsLocked()
         }
     }
 
     private fun setTitle(sessionId: String, title: String) {
         synchronized(lock) {
             titleBySession[sessionId] = title
-            sessionRows[sessionId]?.let { if (it.title != title) sessionRows[sessionId] = it.copy(title = title) }
-            emitSessionsLocked()
+            val row = sessionRows[sessionId]
+            if (row != null && row.title != title) {
+                sessionRows[sessionId] = row.copy(title = title)
+                emitSessionsLocked()
+            }
         }
     }
 
@@ -1861,13 +1884,25 @@ class SessionStore(
         if (_subagents.value != rows) _subagents.value = rows
     }
 
-    private fun emitSessionsLocked() {
-        val rows = sessionRows.values.map { row ->
-            row.copy(pendingInteraction = pendingInteractionOf(
-                pendingKinds[row.sessionId].orEmpty() + modernQuestionKinds[row.sessionId].orEmpty(),
-            ))
+    private fun pendingInteractionForLocked(sessionId: String): String? {
+        val legacy = pendingKinds[sessionId]
+        val modern = modernQuestionKinds[sessionId]
+        if (legacy.isNullOrEmpty() && modern.isNullOrEmpty()) return null
+        return when {
+            legacy?.contains("question") == true || modern?.contains("question") == true -> "question"
+            legacy?.contains("plan-review") == true || modern?.contains("plan-review") == true -> "plan-review"
+            legacy?.contains("approval") == true || modern?.contains("approval") == true -> "approval"
+            else -> null
         }
-        _sessions.value = rows
+    }
+
+    private fun emitSessionsLocked() {
+        val rows = ArrayList<SessionRow>(sessionRows.size)
+        for (row in sessionRows.values) {
+            val pending = pendingInteractionForLocked(row.sessionId)
+            rows.add(if (row.pendingInteraction == pending) row else row.copy(pendingInteraction = pending))
+        }
+        if (_sessions.value != rows) _sessions.value = rows
     }
 
     private fun emitWorkspacesLocked() {
@@ -1950,6 +1985,7 @@ class SessionStore(
             is RpcResult.Ok -> {
                 clearConnectionError()
                 synchronized(lock) {
+                    val previous = if (sessionRows.isEmpty()) emptyMap() else HashMap(sessionRows)
                     sessionRows.clear()
                     for (item in r.value.items) {
                         // A sequenced list row is the host's current title, so a rename made on
@@ -1960,7 +1996,7 @@ class SessionStore(
                             listedIsCurrent = item.projections?.kind != "cached",
                         )?.also { titleBySession[item.sessionId] = it }
                         runningBySession.getOrPut(item.sessionId) { item.running }
-                        sessionRows[item.sessionId] = SessionRow(
+                        val built = SessionRow(
                             sessionId = item.sessionId,
                             title = title,
                             running = runningBySession[item.sessionId] ?: item.running,
@@ -1978,11 +2014,14 @@ class SessionStore(
                                 item.projections?.values?.get(SUBAGENT_IDENTITY_PROJECTION),
                             ),
                         )
+                        val old = previous[item.sessionId]
+                        sessionRows[item.sessionId] = if (old != null && old == built) old else built
                     }
                     // A session the host no longer lists has nothing left to remember.
                     engagedSessions.retainAll(sessionRows.keys)
                     emitSessionsLocked()
                 }
+                sessionSyncThrottle.markFresh()
                 SessionListRefresh.Done
             }
             is RpcResult.Err -> {
@@ -2052,6 +2091,7 @@ class SessionStore(
             val same = currentId == sessionId
             currentId = sessionId
             _currentSessionId.value = sessionId
+            com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sessionId)?.let { _activeHostId.value = it }
             currentEvents.clear()
             currentHasMore = false
             currentBlank = sessionRows[sessionId]?.blank ?: true
@@ -2375,7 +2415,7 @@ class SessionStore(
         }
     }
 
-    suspend fun createSession(cwd: String? = null, workspaceId: String? = null) {
+    suspend fun createSession(cwd: String? = null, workspaceId: String? = null, targetHostId: String? = null) {
         // Reuse the workspace's existing blank session instead of leaving another empty one behind
         // — the harness's own New Session does this, and it is why its list stays clean.
         if (workspaceId != null) {
@@ -2391,12 +2431,19 @@ class SessionStore(
             }
         }
         val api = apiOrNull() ?: return
-        when (val r = api.sessionCreate(SessionCreateRequest(workspaceId = workspaceId, cwd = cwd))) {
+        val result = if (workspaceId == null && !targetHostId.isNullOrBlank()) {
+            withContext(com.labteto.dshmobile.core.wire.PeerTargetHost(targetHostId)) {
+                api.sessionCreate(SessionCreateRequest(workspaceId = null, cwd = cwd))
+            }
+        } else {
+            api.sessionCreate(SessionCreateRequest(workspaceId = workspaceId, cwd = cwd))
+        }
+        when (result) {
             is RpcResult.Ok -> {
                 refreshSessions()
-                openSession(r.value.sessionId)
+                openSession(result.value.sessionId)
             }
-            is RpcResult.Err -> setConnectionError(r.error.message)
+            is RpcResult.Err -> setConnectionError(result.error.message)
         }
     }
 
@@ -3053,11 +3100,18 @@ class SessionStore(
 
     fun closeSubagentTranscript() { childFollowJob?.cancel(); childFollowJob = null }
 
-    suspend fun createWorkspace(path: String) {
+    suspend fun createWorkspace(path: String, targetHostId: String? = null) {
         val api = apiOrNull() ?: return
-        when (val r = api.workspaceCreate(WorkspaceCreateRequest(path))) {
-            is RpcResult.Ok -> upsertWorkspace(r.value.workspace)
-            is RpcResult.Err -> setConnectionError(r.error.message)
+        val result = if (!targetHostId.isNullOrBlank()) {
+            withContext(com.labteto.dshmobile.core.wire.PeerTargetHost(targetHostId)) {
+                api.workspaceCreate(WorkspaceCreateRequest(path))
+            }
+        } else {
+            api.workspaceCreate(WorkspaceCreateRequest(path))
+        }
+        when (result) {
+            is RpcResult.Ok -> upsertWorkspace(result.value.workspace)
+            is RpcResult.Err -> setConnectionError(result.error.message)
         }
     }
 
@@ -3601,6 +3655,6 @@ class SessionStore(
          * only repairs what they missed, so a few seconds is soon enough and keeps a drawer that
          * is opened and closed repeatedly from asking the host each time.
          */
-        const val SESSION_SYNC_MIN_INTERVAL_MS = 4_000L
+        const val SESSION_SYNC_MIN_INTERVAL_MS = 300_000L
     }
 }

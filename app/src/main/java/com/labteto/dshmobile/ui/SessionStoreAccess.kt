@@ -26,6 +26,7 @@ interface SessionStoreEntryPoint {
     fun chatPanePreferences(): com.labteto.dshmobile.connection.ChatPanePreferences
     fun exchangeRates(): com.labteto.dshmobile.rates.ExchangeRateRepository
     fun reasoningTranslations(): com.labteto.dshmobile.translation.ReasoningTranslations
+    fun peerMeshManager(): com.labteto.dshmobile.tailnet.PeerMeshManager
 }
 
 /**
@@ -72,5 +73,14 @@ internal fun rememberChatPanePreferences(): com.labteto.dshmobile.connection.Cha
     val context = LocalContext.current.applicationContext
     return remember {
         EntryPointAccessors.fromApplication(context, SessionStoreEntryPoint::class.java).chatPanePreferences()
+    }
+}
+
+/** Resolves the process-scoped [com.labteto.dshmobile.tailnet.PeerMeshManager] for sidebar host badges. */
+@Composable
+internal fun rememberPeerMeshManager(): com.labteto.dshmobile.tailnet.PeerMeshManager {
+    val context = LocalContext.current.applicationContext
+    return remember {
+        EntryPointAccessors.fromApplication(context, SessionStoreEntryPoint::class.java).peerMeshManager()
     }
 }

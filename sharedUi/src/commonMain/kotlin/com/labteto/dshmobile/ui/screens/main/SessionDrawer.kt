@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
@@ -203,6 +204,8 @@ fun SessionDrawer(
     features: MainFeatures = MainFeatures.Android,
     onDisconnect: () -> Unit = {},
     pinControl: (@Composable () -> Unit)? = null,
+    hostBadges: Map<String, com.labteto.dshmobile.core.wire.HostBadgeInfo> = emptyMap(),
+    peerHomes: Map<String, String> = emptyMap(),
 ) {
     val colors = DsTheme.colors
     val haptics = rememberDsHaptics()
@@ -216,7 +219,20 @@ fun SessionDrawer(
     val searchResults by store.searchResults.collectAsStateWithLifecycle()
     val contentSearchAvailable by store.contentSearchAvailable.collectAsStateWithLifecycle()
     val currentSessionId by store.currentSessionId.collectAsStateWithLifecycle()
+    val activeHostId by store.activeHostId.collectAsStateWithLifecycle()
     val hostInfo by store.hostInfo.collectAsStateWithLifecycle()
+    val workspaceTitleBySessionId = remember(workspaces) {
+        buildMap<String, String> {
+            for (ws in workspaces) {
+                val label = ws.title.ifBlank { basename(ws.path) }
+                if (label.isNotBlank()) {
+                    for (sid in ws.sessionIds) {
+                        if (sid !in this) put(sid, label)
+                    }
+                }
+            }
+        }
+    }
     // Null against a harness without pinning (before 0.1.7), which hides the action.
     val pinnedIds by store.pinnedSessionIds.collectAsStateWithLifecycle()
     val pendingApproval by store.pendingApproval.collectAsStateWithLifecycle()
@@ -330,9 +346,16 @@ fun SessionDrawer(
 
     // Blank sessions are scratch space the harness reuses; subagent transcripts belong under their
     // parent, not as top-level rows.
-    val listable = sessions.filter { it.sessionId !in archivedIds && !it.blank }
-    val sessionsById = sessions.associateBy { it.sessionId }
-    val archivedSessions = sessions.filter { it.sessionId in archivedIds }
+    val sessionsById = remember(sessions) { sessions.associateBy { it.sessionId } }
+    val listable = remember(sessions, archivedIds) {
+        sessions.filter { it.sessionId !in archivedIds && !it.blank }
+    }
+    val archivedSessions = remember(sessions, archivedIds) {
+        sessions.filter { it.sessionId in archivedIds }
+    }
+    val archivedSorted = remember(archivedSessions) {
+        archivedSessions.sortedByDescending(SessionRow::updatedAt)
+    }
 
     // Subagents nest under the session that spawned them. `origin` is the discriminator, not
     // `parentSessionId` — an ordinary fork sets a parent too, and a fork is a session in its own
@@ -371,7 +394,7 @@ fun SessionDrawer(
         val ordered = flattenBlocks(blocks)
         if (sortByRecency) ordered.sortedByDescending(SessionRow::updatedAt) else ordered
     }
-    SideEffect {
+    LaunchedEffect(hostKey, byProject, filter, query.isBlank(), blocks, childrenByParent) {
         if (byProject && filter == DrawerFilter.All && query.isBlank()) blocks.filterNot { it.isOther }.forEach { block ->
             workspaceExpansion.observeAttention(
                 hostKey, block.key, workspaceAttentionBaseline(block.roots, childrenByParent), block.roots.size,
@@ -393,12 +416,22 @@ fun SessionDrawer(
     LaunchedEffect(reorderEnabled) { if (!reorderEnabled && reorder.active) reorder.cancel() }
     // Back puts a lifted row down before it does anything else.
     PlatformBackHandler(enabled = reorder.active) { reorder.onGestureEnd() }
-    val runningCount = listable.count { it.running }
-    val needsYouCount = listable.count { it.pendingInteraction != null }
-    val pinnedRows = pinnedIds.orEmpty().mapNotNull { id -> listable.firstOrNull { it.sessionId == id } }
+    val runningCount = remember(listable) { listable.count { it.running } }
+    val needsYouCount = remember(listable) { listable.count { it.pendingInteraction != null } }
+    val pinnedIdSet = remember(pinnedIds) { pinnedIds?.toHashSet() }
+    val pinnedRows = remember(pinnedIds, sessionsById, archivedIds) {
+        pinnedIds.orEmpty().mapNotNull { id ->
+            sessionsById[id]?.takeIf { !it.blank && it.sessionId !in archivedIds }
+        }
+    }
 
     /** Depth-first expansion of one top-level session, honouring each row's collapse state. */
     fun subtree(root: SessionRow): List<Pair<SessionRow, Int>> {
+        val direct = childrenByParent[root.sessionId]
+        val liftedRoot = reorder.draggedId == root.sessionId && reorder.groupKey != PROJECTS_GROUP
+        if (direct.isNullOrEmpty() || !isExpanded(root.sessionId) || liftedRoot) {
+            return listOf(root to 0)
+        }
         val out = mutableListOf<Pair<SessionRow, Int>>()
         val visited = HashSet<String>()
         fun walk(row: SessionRow, depth: Int) {
@@ -442,27 +475,40 @@ fun SessionDrawer(
         is QuestionOutcome.Unsent -> answerUnsent
     }
     // The list's own keys, so the held unit can be found and measured: a session row, or a project
-    // header. Each unit's keys also include what hangs under it, so a neighbour's height is its own.
+    // header. Computed lazily on demand during reorder rather than traversing all sessions on every recomposition.
     val blockOf = remember(liveBlocks) {
-        liveBlocks.flatMap { block -> block.roots.map { it.sessionId to block } }.toMap()
-    }
-    val unitKeys = HashMap<String, List<String>>().also { keys ->
-        liveBlocks.forEach { block ->
-            val rowKeys = ArrayList<String>()
-            block.roots.forEach { root ->
-                val own = subtree(root).map { (row, _) -> rowKey(row.sessionId) }
-                keys[root.sessionId] = own
-                rowKeys += own
-            }
-            // A folded project shows only its header, so that is all its unit is.
-            keys[block.key] = projectUnitKeys(
-                projectKey(block.key), rowKeys, block.key, byProject && !isProjectCollapsed(block.key),
-            )
+        HashMap<String, SessionBlock>(listable.size).apply {
+            for (block in liveBlocks) for (root in block.roots) put(root.sessionId, block)
         }
+    }
+    val blockByKey = remember(liveBlocks) { liveBlocks.associateBy { it.key } }
+    val blockOrderByKey = remember(liveBlocks) {
+        liveBlocks.associate { block -> block.key to block.roots.map { it.sessionId } }
+    }
+    val blockIndexByKey = remember(blockOrderByKey) {
+        blockOrderByKey.mapValues { (_, ids) ->
+            HashMap<String, Int>(ids.size).apply {
+                ids.forEachIndexed { idx, id -> put(id, idx) }
+            }
+        }
+    }
+    fun keysForUnit(id: String): List<String> {
+        val block = blockByKey[id]
+        if (block != null) {
+            val expanded = byProject && !isProjectCollapsed(block.key)
+            if (!expanded) return projectUnitKeys(projectKey(block.key), emptyList(), block.key, false)
+            val rowKeys = ArrayList<String>(block.roots.size)
+            for (root in block.roots) {
+                for ((row, _) in subtree(root)) rowKeys += rowKey(row.sessionId)
+            }
+            return projectUnitKeys(projectKey(block.key), rowKeys, block.key, true)
+        }
+        val row = sessionsById[id] ?: return emptyList()
+        return subtree(row).map { (r, _) -> rowKey(r.sessionId) }
     }
     SideEffect {
         reorder.itemKeyOf = { group, id -> if (group == PROJECTS_GROUP) projectKey(id) else rowKey(id) }
-        reorder.keysOf = { id -> unitKeys[id].orEmpty() }
+        reorder.keysOf = ::keysForUnit
         reorder.onDropped = { drop ->
             if (drop.releasedOutside) toast.second(staysInProjectText)
             if (drop.changed) {
@@ -793,7 +839,7 @@ fun SessionDrawer(
                             }
                         }
                         itemsIndexed(
-                            archivedSessions.sortedByDescending(SessionRow::updatedAt),
+                            archivedSorted,
                             key = { _, session -> session.sessionId },
                         ) { index, session ->
                             SessionRowItem(
@@ -838,9 +884,8 @@ fun SessionDrawer(
                     /** A partial prefix must never supply hidden neighbours to a reorder operation. */
                     fun dragFor(block: SessionBlock, root: SessionRow): RowDrag? {
                         if (!canReorderWorkspace(reorderEnabled, compactWindows[block.key]) || sortByRecency || block.roots.size < 2) return null
-                        val order = block.roots.map { it.sessionId }
-                        val at = order.indexOf(root.sessionId)
-                        if (at < 0) return null
+                        val order = blockOrderByKey[block.key] ?: return null
+                        val at = blockIndexByKey[block.key]?.get(root.sessionId) ?: return null
                         return RowDrag(
                             onPickUp = {
                                 if (compactWindows[block.key] != null) {
@@ -859,7 +904,7 @@ fun SessionDrawer(
                         var index = firstIndex
                         subtree(root).forEach { (session, depth) ->
                             val rowIndex = index++
-                            item(key = rowKey(session.sessionId)) {
+                            item(key = rowKey(session.sessionId), contentType = "session-row") {
                                 val held = reorder.draggedId == session.sessionId
                                 SessionRowItem(
                                     session = session,
@@ -875,7 +920,7 @@ fun SessionDrawer(
                                     drag = if (depth == 0 && block != null) dragFor(block, root) else null,
                                     onNotice = { toast.second(it) },
                                     depth = depth,
-                                    pinned = pinnedIds?.let { session.sessionId in it },
+                                    pinned = pinnedIdSet?.let { session.sessionId in it },
                                     childCount = childrenByParent[session.sessionId].orEmpty().size,
                                     childrenExpanded = isExpanded(session.sessionId),
                                     onToggleChildren = { toggleChildren(session.sessionId) },
@@ -907,6 +952,8 @@ fun SessionDrawer(
                                 blockKey = null,
                                 onNotice = { toast.second(it) },
                                 pinned = true,
+                                workspaceLabel = workspaceTitleBySessionId[session.sessionId],
+                                hostStatusState = resolveHostBadge(session.sessionId, hostBadges)?.state,
                                 childCount = childrenByParent[session.sessionId].orEmpty().size,
                                 childrenExpanded = isExpanded(session.sessionId),
                                 onToggleChildren = { toggleChildren(session.sessionId) },
@@ -937,6 +984,13 @@ fun SessionDrawer(
                             compactWindows = compactWindows,
                             onShowMore = { blockKey, shown -> workspaceExpansion.showMore(hostKey, blockKey, shown) },
                             onShowLess = { blockKey -> workspaceExpansion.collapse(hostKey, blockKey) },
+                            hostBadges = hostBadges,
+                            onNewSessionInWorkspace = { ws ->
+                                scope.launch {
+                                    store.createSession(workspaceId = ws.workspaceId)
+                                    onClose()
+                                }
+                            },
                         ) { root, block -> rowIndex = rootRows(root, block, rowIndex) }
                     } else {
                         // Date headings only over the newest-first order, where each day is one run and is
@@ -948,7 +1002,7 @@ fun SessionDrawer(
                         // The Pinned group used to end at the next date heading; without one the rest of the
                         // list needs its own, or it would read as more pinned sessions.
                         if (needsRestHeading(filter == DrawerFilter.All && pinnedRows.isNotEmpty(), groups, visibleRoots.size)) {
-                            item(key = "sessions-header") {
+                            item(key = "sessions-header", contentType = "day-heading") {
                                 DateHeading(
                                     stringResource(Res.string.ink_chat_sessions),
                                     Modifier
@@ -958,22 +1012,73 @@ fun SessionDrawer(
                                 )
                             }
                         }
+                        val flatEntries = ArrayList<FlatDrawerEntry>(visibleRoots.size + groups.size)
                         var rowIndex = 0
                         visibleRoots.forEachIndexed { position, root ->
                             groupAt[position]?.let { group ->
-                                // Keyed by the day: each one is named at most once, so the key is unique.
-                                item(key = "day-${group.day}") {
+                                flatEntries.add(
+                                    FlatDrawerEntry.DayHeadingEntry(
+                                        key = "day-${group.day}",
+                                        group = group,
+                                    ),
+                                )
+                            }
+                            val block = if (sortByRecency) null else blockOf[root.sessionId]
+                            for ((session, depth) in subtree(root)) {
+                                flatEntries.add(
+                                    FlatDrawerEntry.SessionItemEntry(
+                                        key = rowKey(session.sessionId),
+                                        session = session,
+                                        depth = depth,
+                                        rowIndex = rowIndex++,
+                                        root = root,
+                                        block = block,
+                                    ),
+                                )
+                            }
+                        }
+                        items(
+                            items = flatEntries,
+                            key = { it.key },
+                            contentType = { entry ->
+                                if (entry is FlatDrawerEntry.DayHeadingEntry) "day-heading" else "session-row"
+                            },
+                        ) { entry ->
+                            when (entry) {
+                                is FlatDrawerEntry.DayHeadingEntry -> {
                                     DateHeading(
-                                        calendar.label(group.day),
+                                        calendar.label(entry.group.day),
                                         Modifier
                                             .padding(top = DsSpacing.small)
                                             .animateItem(fadeInSpec = null, fadeOutSpec = null)
                                             .reorderPresentation(reorder, null, null),
                                     )
                                 }
+                                is FlatDrawerEntry.SessionItemEntry -> {
+                                    val session = entry.session
+                                    val held = reorder.draggedId == session.sessionId
+                                    SessionRowItem(
+                                        session = session,
+                                        index = entry.rowIndex,
+                                        isCurrent = session.sessionId == currentSessionId,
+                                        store = store,
+                                        scope = scope,
+                                        modifier = if (held) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
+                                        reorder = reorder,
+                                        blockKey = entry.block?.key,
+                                        drag = if (entry.depth == 0 && entry.block != null) dragFor(entry.block, entry.root) else null,
+                                        onNotice = { toast.second(it) },
+                                        depth = entry.depth,
+                                        pinned = pinnedIdSet?.let { session.sessionId in it },
+                                        workspaceLabel = workspaceTitleBySessionId[session.sessionId],
+                                        hostStatusState = resolveHostBadge(session.sessionId, hostBadges)?.state,
+                                        childCount = childrenByParent[session.sessionId].orEmpty().size,
+                                        childrenExpanded = isExpanded(session.sessionId),
+                                        onToggleChildren = { toggleChildren(session.sessionId) },
+                                        onOpen = { openSession(session.sessionId) },
+                                    )
+                                }
                             }
-                            val block = if (sortByRecency) null else blockOf[root.sessionId]
-                            rowIndex = rootRows(root, block, rowIndex)
                         }
                     }
 
@@ -1055,11 +1160,14 @@ fun SessionDrawer(
         NewSessionDialog(
             workspaces = workspaces,
             homeCwd = hostInfo?.home,
+            hostBadges = hostBadges,
+            activeHostId = activeHostId,
+            peerHomes = peerHomes,
             extraRows = projects?.newSessionRows,
-            onPick = { workspaceId ->
+            onPick = { workspaceId, targetHostId ->
                 dialogs.newSession = false
                 scope.launch {
-                    store.createSession(workspaceId = workspaceId)
+                    store.createSession(workspaceId = workspaceId, targetHostId = targetHostId)
                     onClose()
                 }
             },
@@ -1069,10 +1177,12 @@ fun SessionDrawer(
 
     if (dialogs.newWorkspace) {
         NewWorkspaceDialog(
+            hostBadges = hostBadges,
+            activeHostId = activeHostId,
             onDismiss = { dialogs.newWorkspace = false },
-            onCreate = { path ->
+            onCreate = { path, targetHostId ->
                 scope.launch {
-                    store.createWorkspace(path)
+                    store.createWorkspace(path, targetHostId = targetHostId)
                     dialogs.newWorkspace = false
                 }
             },
@@ -1158,4 +1268,22 @@ fun sessionTitle(session: SessionRow): String {
     val title = session.title?.takeIf { it.isNotBlank() }
     val folder = session.cwd?.takeIf { it.isNotBlank() }?.let { basename(it) }?.takeIf { it.isNotBlank() }
     return title ?: folder ?: session.sessionId
+}
+
+private sealed interface FlatDrawerEntry {
+    val key: String
+
+    data class DayHeadingEntry(
+        override val key: String,
+        val group: DayGroup,
+    ) : FlatDrawerEntry
+
+    data class SessionItemEntry(
+        override val key: String,
+        val session: SessionRow,
+        val depth: Int,
+        val rowIndex: Int,
+        val root: SessionRow,
+        val block: SessionBlock?,
+    ) : FlatDrawerEntry
 }

@@ -29,6 +29,7 @@ class HarnessClientFactory @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val credentials: RelayCredentialStore,
     private val sessions: HarnessSessionStore,
+    private val peerMeshManager: com.labteto.dshmobile.tailnet.PeerMeshManager,
 ) {
     /**
      * Pinned clients, one per fingerprint.
@@ -70,6 +71,15 @@ class HarnessClientFactory @Inject constructor(
      * a long `session/page` on a big session is not a stalled request.
      */
     suspend fun clientFor(config: HostConfig, timeouts: ProbeTimeouts? = null): DshApiClient {
+        if (peerMeshManager.isMeshHost(config)) {
+            return DshApiClient(
+                transport = peerMeshManager.createTransport(
+                    client = okHttpClient,
+                    connectTimeoutMs = timeouts?.connectMs ?: DEFAULT_TIMEOUT_MS,
+                    readTimeoutMs = timeouts?.readMs ?: DEFAULT_TIMEOUT_MS,
+                ),
+            )
+        }
         val http = httpClient(config.relayFingerprint)
         val authorization = authorizationFor(config)
         val base = config.baseUrl
@@ -93,6 +103,11 @@ class HarnessClientFactory @Inject constructor(
      * the unary client outlives both.
      */
     suspend fun muxFor(config: HostConfig): RemoteStreamMux {
+        if (peerMeshManager.isMeshHost(config)) {
+            return RemoteStreamMux { sink ->
+                peerMeshManager.createMuxSocket(okHttpClient, sink)
+            }
+        }
         val http = httpClient(config.relayFingerprint)
         val authorization = authorizationFor(config)
         val base = config.baseUrl

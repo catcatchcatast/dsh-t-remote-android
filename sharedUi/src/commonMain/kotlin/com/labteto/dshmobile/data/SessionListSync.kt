@@ -69,6 +69,11 @@ internal class RefreshThrottle(
     fun end(): Unit = synchronized(this) {
         inFlight = false
     }
+
+    /** Record that an authoritative list read (e.g. connect or manual refresh) just completed. */
+    fun markFresh(): Unit = synchronized(this) {
+        lastBeganAt = now()
+    }
 }
 
 /**

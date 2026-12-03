@@ -136,6 +136,7 @@ configurations.configureEach {
 }
 
 dependencies {
+    implementation(files("libs/dsh-tsnet.aar"))
     implementation(project(":core")) {
         // `:core` carries Ktor for the iOS transport (`KtorRpcTransport`, `KtorMuxSocket`). The
         // Android app keeps using OkHttp and never loads those classes, and release minification is

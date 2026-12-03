@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -119,6 +120,10 @@ internal fun SessionRowItem(
     onToggleChildren: () -> Unit = {},
     /** Whether the session is pinned; null when the harness has no pinning to offer. */
     pinned: Boolean? = null,
+    /** Workspace name shown on the second line in flat/recent views (matching Desktop flat-recent). */
+    workspaceLabel: String? = null,
+    /** Live host connection dot shown beside workspace name in flat/recent views. */
+    hostStatusState: com.labteto.dshmobile.core.wire.PeerConnectionState? = null,
 ) {
     val colors = DsTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
@@ -200,21 +205,59 @@ internal fun SessionRowItem(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SessionRowLead(session, if (depth > 0) 26.dp else 32.dp, archived)
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = displaySessionTitle(session),
-                        style = DsType.rowTitle,
-                        color = colors.labelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = status,
-                        style = DsType.small13,
-                        color = if (session.pendingInteraction != null) colors.warnLabel else colors.labelTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = displaySessionTitle(session),
+                            style = DsType.rowTitle,
+                            color = colors.labelPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            relativeTime(session.updatedAt),
+                            style = DsType.caption11,
+                            color = colors.labelTertiary,
+                            maxLines = 1,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = status,
+                            style = DsType.small13,
+                            color = if (session.pendingInteraction != null) colors.warnLabel else colors.labelTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!workspaceLabel.isNullOrBlank() && !status.contains(workspaceLabel, ignoreCase = true)) {
+                            Text(
+                                text = "·",
+                                style = DsType.small13,
+                                color = colors.labelTertiary,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = workspaceLabel,
+                                style = DsType.small13,
+                                color = colors.labelTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        if (hostStatusState != null) {
+                            HostStatusDot(state = hostStatusState, size = 6.dp)
+                        }
+                    }
                 }
                 if (childCount > 0) {
                     Box(
@@ -234,12 +277,6 @@ internal fun SessionRowItem(
                         )
                     }
                 }
-                Text(
-                    relativeTime(session.updatedAt),
-                    style = DsType.caption11,
-                    color = colors.labelTertiary,
-                    maxLines = 1,
-                )
             }
         }
 

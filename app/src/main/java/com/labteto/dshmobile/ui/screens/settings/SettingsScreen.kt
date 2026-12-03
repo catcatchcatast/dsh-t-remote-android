@@ -156,6 +156,7 @@ fun SettingsScreen(onClose: () -> Unit, viewModel: SettingsViewModel = hiltViewM
     var harnessSettingsOpen by rememberSaveable { mutableStateOf(false) }
     // Saveable for the same reason. Offered only while the harness has the dsh-ui-sync companion.
     var addonsOpen by rememberSaveable { mutableStateOf(false) }
+    var tailnetOpen by rememberSaveable { mutableStateOf(false) }
     val uiAddonsAvailable by store.uiAddonsAvailable.collectAsStateWithLifecycle()
     // Settings and the archive are two different jobs: one is configuration, the other is a list to
     // search and restore from. A tab each keeps the settings reachable without scrolling past a
@@ -298,6 +299,7 @@ fun SettingsScreen(onClose: () -> Unit, viewModel: SettingsViewModel = hiltViewM
 
                 SettingsCard(stringResource(R.string.settings_connection)) {
                     ConnectionSection(connectionState, onDisconnect = { showDisconnectDialog = true })
+                    com.labteto.dshmobile.tailnet.EmbeddedTailnetSettingsRow(onOpen = { tailnetOpen = true })
                     ToggleRow(
                         stringResource(R.string.connect_auto_last),
                         settings.autoConnectLast,
@@ -574,6 +576,10 @@ fun SettingsScreen(onClose: () -> Unit, viewModel: SettingsViewModel = hiltViewM
 
     if (addonsOpen) {
         com.labteto.dshmobile.ui.screens.addons.UiAddonsScreen(settings, onClose = { addonsOpen = false })
+    }
+
+    if (tailnetOpen) {
+        com.labteto.dshmobile.tailnet.EmbeddedTailnetScreen(onClose = { tailnetOpen = false })
     }
 
     if (showDisconnectDialog) {

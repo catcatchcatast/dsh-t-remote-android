@@ -129,6 +129,11 @@ fun MainScreen(onOpenSettings: () -> Unit) {
     // request travels from the panel to the chat through here and is cleared once the chat has it.
     var subagentRequest by remember { mutableStateOf<String?>(null) }
     val store = com.labteto.dshmobile.ui.LocalSessionStore.current
+    val peerMeshManager = com.labteto.dshmobile.ui.rememberPeerMeshManager()
+    val activeHostId by store.activeHostId.collectAsStateWithLifecycle()
+    LaunchedEffect(activeHostId) {
+        peerMeshManager.setActiveHostId(activeHostId)
+    }
     val automationAvailable by store.automationAvailable.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { store.refreshSessionsIfStale() } }
@@ -558,5 +563,5 @@ private const val CommitFraction = 0.2f
 /** How far the back gesture can pull the panel before it commits: the rest is the closing animation. */
 private const val BackPeek = 0.4f
 
-/** How often a visible sessions list re-reads itself as a fallback for pushes it missed. */
-private const val DrawerSyncPeriodMs = 15_000L
+/** Ultra-low-frequency fallback while the list stays visible; live updates arrive over push streams. */
+private const val DrawerSyncPeriodMs = 300_000L

@@ -47,6 +47,14 @@ fun ChatListDrawer(
     pinControl: (@Composable () -> Unit)? = null,
 ) {
     val hostsStore = rememberHostsStore()
+    val store = com.labteto.dshmobile.ui.LocalSessionStore.current
+    val peerMeshManager = com.labteto.dshmobile.ui.rememberPeerMeshManager()
+    val hostBadges by peerMeshManager.peerBadges.collectAsStateWithLifecycle()
+    val peerHomes by peerMeshManager.peerHomes.collectAsStateWithLifecycle()
+    val activeHostId by store.activeHostId.collectAsStateWithLifecycle()
+    LaunchedEffect(activeHostId) {
+        peerMeshManager.setActiveHostId(activeHostId)
+    }
     val prefs = remember(hostsStore) { HostsStoreDrawerPrefs(hostsStore) }
     val dialogs = remember { SessionDrawerDialogs() }
     // The built-in harness's projects: start one (empty, clone, import) and open a session in it.
@@ -80,6 +88,8 @@ fun ChatListDrawer(
         onOpenSettings = onOpenSettings,
         onOpenAutomations = onOpenAutomations,
         pinControl = pinControl,
+        hostBadges = hostBadges,
+        peerHomes = peerHomes,
         announceMove = { position, size ->
             view.announceForAccessibility(String.format(moveAnnounceFormat, position, size))
         },

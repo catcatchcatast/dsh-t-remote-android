@@ -1,12 +1,18 @@
 package com.labteto.dshmobile.ui.screens.main
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
@@ -16,8 +22,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.labteto.dshmobile.core.wire.HostBadgeInfo
+import com.labteto.dshmobile.core.wire.PeerConnectionState
+import com.labteto.dshmobile.core.wire.PeerMeshIds
+import com.labteto.dshmobile.ui.components.clickable
 import com.labteto.dshmobile.data.SessionStore
 import com.labteto.dshmobile.data.WorkspaceRow
 import com.labteto.dshmobile.shared.resources.Res
@@ -56,45 +68,136 @@ class WorkspaceListExtras(
     val dialogs: @Composable () -> Unit,
 )
 
+@Composable
+private fun HostTargetChips(
+    hosts: List<HostBadgeInfo>,
+    selectedHostId: String?,
+    onSelect: (String) -> Unit,
+) {
+    if (hosts.size <= 1) return
+    val colors = DsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        hosts.forEach { host ->
+            val selected = host.hostId == selectedHostId
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) colors.bgLayer2 else colors.bgLayer1)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) colors.accent else colors.borderL2,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    .clickable(role = Role.RadioButton) { onSelect(host.hostId) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                HostStatusDot(state = host.state, size = 6.dp)
+                Text(
+                    text = host.label,
+                    style = if (selected) DsType.std14Strong else DsType.small13,
+                    color = if (selected) colors.labelPrimary else colors.labelSecondary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
 /** Where a new session starts: a workspace, or the harness's home directory. */
 @Composable
 internal fun NewSessionDialog(
     workspaces: List<WorkspaceRow>,
     homeCwd: String?,
-    onPick: (String?) -> Unit,
+    onPick: (workspaceId: String?, targetHostId: String?) -> Unit,
     onDismiss: () -> Unit,
+    hostBadges: Map<String, HostBadgeInfo> = emptyMap(),
+    activeHostId: String? = null,
+    peerHomes: Map<String, String> = emptyMap(),
     /** Rows after the home directory; on Android's built-in harness, the ways to start a project there. */
     extraRows: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = DsTheme.colors
+    val orderedHosts = remember(hostBadges) {
+        hostBadges.values.sortedWith(
+            compareByDescending<HostBadgeInfo> { it.state == PeerConnectionState.CONNECTED }
+                .thenBy { it.label.lowercase() },
+        )
+    }
+    var selectedHostId by remember(orderedHosts, activeHostId) {
+        mutableStateOf(
+            orderedHosts.firstOrNull { it.hostId == activeHostId }?.hostId
+                ?: orderedHosts.firstOrNull { it.state == PeerConnectionState.CONNECTED }?.hostId
+                ?: orderedHosts.firstOrNull()?.hostId,
+        )
+    }
+    val visibleWorkspaces = remember(workspaces, selectedHostId, orderedHosts) {
+        if (orderedHosts.size <= 1 || selectedHostId == null) workspaces
+        else workspaces.filter { PeerMeshIds.hostIdOf(it.workspaceId) == selectedHostId }
+    }
+    val effectiveHome = selectedHostId?.let { peerHomes[it] } ?: homeCwd
     DsDialog(title = stringResource(Res.string.chatlist_new_session_in), onDismiss = onDismiss) {
-        if (workspaces.isEmpty()) {
+        HostTargetChips(
+            hosts = orderedHosts,
+            selectedHostId = selectedHostId,
+            onSelect = { selectedHostId = it },
+        )
+        if (visibleWorkspaces.isEmpty()) {
             Text(
                 stringResource(Res.string.chatlist_no_workspaces),
                 style = DsType.std14,
                 color = colors.labelSecondary,
             )
         }
-        workspaces.forEach { workspace ->
+        visibleWorkspaces.forEach { workspace ->
             SheetRow(
                 title = workspace.title.ifBlank { basename(workspace.path) },
                 subtitle = workspace.path,
-                onClick = { onPick(workspace.workspaceId) },
+                onClick = { onPick(workspace.workspaceId, PeerMeshIds.hostIdOf(workspace.workspaceId) ?: selectedHostId) },
             )
         }
         SheetRow(
             title = stringResource(Res.string.chatlist_home_directory),
-            subtitle = homeCwd,
-            onClick = { onPick(null) },
+            subtitle = effectiveHome,
+            onClick = { onPick(null, selectedHostId) },
         )
         extraRows?.invoke(this)
     }
 }
 
 @Composable
-internal fun NewWorkspaceDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
+internal fun NewWorkspaceDialog(
+    onDismiss: () -> Unit,
+    onCreate: (path: String, targetHostId: String?) -> Unit,
+    hostBadges: Map<String, HostBadgeInfo> = emptyMap(),
+    activeHostId: String? = null,
+) {
+    val orderedHosts = remember(hostBadges) {
+        hostBadges.values.sortedWith(
+            compareByDescending<HostBadgeInfo> { it.state == PeerConnectionState.CONNECTED }
+                .thenBy { it.label.lowercase() },
+        )
+    }
+    var selectedHostId by remember(orderedHosts, activeHostId) {
+        mutableStateOf(
+            orderedHosts.firstOrNull { it.hostId == activeHostId }?.hostId
+                ?: orderedHosts.firstOrNull { it.state == PeerConnectionState.CONNECTED }?.hostId
+                ?: orderedHosts.firstOrNull()?.hostId,
+        )
+    }
     var pathText by remember { mutableStateOf("") }
     DsDialog(title = stringResource(Res.string.chatlist_new_workspace), onDismiss = onDismiss) {
+        HostTargetChips(
+            hosts = orderedHosts,
+            selectedHostId = selectedHostId,
+            onSelect = { selectedHostId = it },
+        )
         TextField(
             value = pathText,
             onValueChange = { pathText = it },
@@ -113,7 +216,7 @@ internal fun NewWorkspaceDialog(onDismiss: () -> Unit, onCreate: (String) -> Uni
             Spacer(Modifier.width(DsSpacing.small))
             DsButton(
                 text = stringResource(Res.string.common_save),
-                onClick = { onCreate(pathText.trim()) },
+                onClick = { onCreate(pathText.trim(), selectedHostId) },
                 variant = DsButtonVariant.Info,
                 enabled = pathText.isNotBlank(),
             )

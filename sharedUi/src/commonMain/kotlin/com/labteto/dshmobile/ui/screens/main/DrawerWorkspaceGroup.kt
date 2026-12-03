@@ -65,6 +65,8 @@ internal fun LazyListScope.workspaceGroups(
     compactWindows: Map<String, WorkspaceWindow>,
     onShowMore: (blockKey: String, shown: Int) -> Unit,
     onShowLess: (blockKey: String) -> Unit,
+    hostBadges: Map<String, com.labteto.dshmobile.core.wire.HostBadgeInfo> = emptyMap(),
+    onNewSessionInWorkspace: ((com.labteto.dshmobile.data.WorkspaceRow) -> Unit)? = null,
     rows: LazyListScope.(root: SessionRow, block: SessionBlock) -> Unit,
 ) {
     blocks.forEach { block ->
@@ -73,6 +75,8 @@ internal fun LazyListScope.workspaceGroups(
         val title = block.workspace?.let { it.title.ifBlank { basename(it.path) } } ?: otherName
         val collapsed = isCollapsed(block.key)
         val heldProject = reorder.groupKey == PROJECTS_GROUP && reorder.draggedId == block.key
+        val badge = resolveHostBadge(block.workspace?.workspaceId ?: passing.firstOrNull()?.sessionId, hostBadges)
+        val workspaceRow = block.workspace
         item(key = projectKey(block.key)) {
             val workspaceBlocks = blocks.filter { !it.isOther }
             val order = workspaceBlocks.map { it.key }
@@ -84,6 +88,12 @@ internal fun LazyListScope.workspaceGroups(
                 onToggle = { onCollapse(block.key, !collapsed) },
                 reorder = reorder,
                 blockKey = block.key,
+                hostBadge = badge,
+                onNewSession = if (workspaceRow != null && onNewSessionInWorkspace != null) {
+                    { onNewSessionInWorkspace(workspaceRow) }
+                } else {
+                    null
+                },
                 modifier = if (heldProject) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                 drag = if (projectsDraggable && !block.isOther && at >= 0) {
                     RowDrag(
@@ -129,6 +139,8 @@ internal fun ProjectHeader(
     reorder: ReorderState,
     blockKey: String,
     drag: RowDrag?,
+    hostBadge: com.labteto.dshmobile.core.wire.HostBadgeInfo? = null,
+    onNewSession: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = DsTheme.colors
@@ -180,15 +192,43 @@ internal fun ProjectHeader(
                 tint = colors.labelTertiary,
                 modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevron },
             )
-            Text(
-                title.uppercase(),
-                style = DsType.label12,
-                color = colors.labelSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            DsPill(text = count.toString())
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DsSpacing.small),
+            ) {
+                Text(
+                    title,
+                    style = DsType.label12,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                DsPill(text = count.toString())
+            }
+            if (hostBadge != null) {
+                DrawerHostBadge(badge = hostBadge)
+            }
+        }
+        if (onNewSession != null) {
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "New session in $title") {
+                        haptics.tap()
+                        onNewSession()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    DsIcons.Add,
+                    contentDescription = "New session in $title",
+                    tint = colors.labelTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }

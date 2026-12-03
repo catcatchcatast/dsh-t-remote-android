@@ -49,6 +49,7 @@ class OkHttpRpcTransport(
     writeTimeoutMs: Long = 30_000,
     private val authorization: String? = null,
     private val cookie: String? = null,
+    private val extraHeaders: Map<String, String> = emptyMap(),
 ) : RpcTransport {
 
     private val base: HttpUrl = baseUrl.toHttpUrl()
@@ -70,6 +71,7 @@ class OkHttpRpcTransport(
                 .header("Content-Type", "application/json")
                 .authorized(authorization)
                 .cookied(cookie)
+                .withExtraHeaders(extraHeaders)
                 .post(body.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             // Package operations are host-owned and may outlive the ordinary RPC read budget.
@@ -151,6 +153,7 @@ class OkHttpRpcTransport(
             .header("Host", hostHeader)
             .authorized(authorization)
             .cookied(cookie)
+            .withExtraHeaders(extraHeaders)
             .get()
             .build()
         val response = try {
@@ -212,6 +215,7 @@ class OkHttpRpcTransport(
             .header("Host", hostHeader)
             .authorized(authorization)
             .cookied(cookie)
+            .withExtraHeaders(extraHeaders)
             .post(requestBody)
             .build()
         val response = try {
@@ -267,6 +271,10 @@ internal fun Request.Builder.authorized(authorization: String?): Request.Builder
  */
 internal fun Request.Builder.cookied(cookie: String?): Request.Builder =
     if (cookie == null) this else header("Cookie", cookie)
+
+internal fun Request.Builder.withExtraHeaders(headers: Map<String, String>): Request.Builder = apply {
+    for ((k, v) in headers) header(k, v)
+}
 
 /**
  * The `Host` header for requests against [base].
