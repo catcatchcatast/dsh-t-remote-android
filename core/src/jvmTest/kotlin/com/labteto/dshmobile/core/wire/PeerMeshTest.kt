@@ -287,4 +287,43 @@ class PeerMeshTest {
         )
         assertTrue(catalog.parentAvailable)
     }
+
+    @Test
+    fun `tagRemoteEventFrame tags positional api-session events and waterfall eventId and agentId`() {
+        val statusFrame = WireJson.parseToJsonElement(
+            """{"type":"emit","event":"api-session/status","args":["session-abc",true]}""",
+        ).jsonObject
+        val taggedStatus = PeerMeshIds.tagRemoteEventFrame(statusFrame, "laptop-95jl95q4")
+        assertEquals(
+            "session-abc__laptop-95jl95q4",
+            taggedStatus["args"]!!.jsonArray[0].jsonPrimitive.content,
+        )
+        assertEquals("true", taggedStatus["args"]!!.jsonArray[1].jsonPrimitive.content)
+
+        val activityFrame = WireJson.parseToJsonElement(
+            """{"type":"emit","event":"api-session/activity","args":["session-xyz",1796346642664]}""",
+        ).jsonObject
+        val taggedActivity = PeerMeshIds.tagRemoteEventFrame(activityFrame, "ubuntu-dell")
+        assertEquals(
+            "session-xyz__ubuntu-dell",
+            taggedActivity["args"]!!.jsonArray[0].jsonPrimitive.content,
+        )
+
+        val waterfallFrame = WireJson.parseToJsonElement(
+            """{"type":"waterfall","eventId":"ev-1","agentId":"session-abc","event":"approval/request","request":{}}""",
+        ).jsonObject
+        val taggedWaterfall = PeerMeshIds.tagRemoteEventFrame(waterfallFrame, "home")
+        assertEquals("ev-1__home", taggedWaterfall["eventId"]!!.jsonPrimitive.content)
+        assertEquals("session-abc__home", taggedWaterfall["agentId"]!!.jsonPrimitive.content)
+
+        val eventResultReq = WireJson.parseToJsonElement(
+            """{"type":"client-request","rpcId":"r1","payload":{"args":{"clientId":"mesh","eventId":"ev-1__home","outcome":{"kind":"allow"}}}}""",
+        ).jsonObject
+        assertEquals("home", PeerMeshIds.extractHostId(eventResultReq, includeRequestId = true))
+        val stripped = PeerMeshIds.stripHostIds(eventResultReq, "home", includeRequestId = true).jsonObject
+        assertEquals(
+            "ev-1",
+            stripped["payload"]!!.jsonObject["args"]!!.jsonObject["eventId"]!!.jsonPrimitive.content,
+        )
+    }
 }

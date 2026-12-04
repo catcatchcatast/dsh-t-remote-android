@@ -155,12 +155,25 @@ object PeerMeshIds {
 
     private val SCALAR_ID_KEYS = setOf(
         "sessionId",
+        "agentId",
         "parentSessionId",
         "childSessionId",
         "workspaceId",
         "beforeWorkspaceId",
         "beforeSessionId",
         "workspaceFileScopeId",
+    )
+
+    private val EVENT_CORRELATION_KEYS = setOf(
+        "requestId",
+        "eventId",
+    )
+
+    private val SESSION_FIRST_ARG_EVENTS = setOf(
+        "api-session/removed",
+        "api-session/status",
+        "api-session/activity",
+        "api-session/error",
     )
 
     private val ARRAY_ID_KEYS = setOf(
@@ -216,7 +229,7 @@ object PeerMeshIds {
         when (element) {
             is JsonObject -> {
                 for ((key, v) in element) {
-                    if (key in SCALAR_ID_KEYS || (includeRequestId && key == "requestId")) {
+                    if (key in SCALAR_ID_KEYS || (includeRequestId && key in EVENT_CORRELATION_KEYS)) {
                         val s = (v as? JsonPrimitive)?.contentOrNull
                         if (s != null) {
                             decode(s)?.let { return it.first }
@@ -259,12 +272,35 @@ object PeerMeshIds {
     fun attachHostIds(element: JsonElement, hostId: String, includeRequestId: Boolean = false): JsonElement =
         rewrite(element, includeRequestId) { s -> encode(hostId, s) }
 
+    /**
+     * Tags a `$events` stream frame from [hostId], including both named ID fields
+     * (`sessionId`, `agentId`, `eventId`, `requestId`) and positional `args[0]` session IDs
+     * carried by `emit` notifications such as `api-session/status`, `api-session/activity`,
+     * `api-session/removed`, and `api-session/error`.
+     */
+    fun tagRemoteEventFrame(frame: JsonObject, hostId: String): JsonObject {
+        val tagged = attachHostIds(frame, hostId, includeRequestId = true) as JsonObject
+        if (tagged["type"]?.let { (it as? JsonPrimitive)?.contentOrNull } != "emit") return tagged
+        val eventName = tagged["event"]?.let { (it as? JsonPrimitive)?.contentOrNull } ?: return tagged
+        if (eventName !in SESSION_FIRST_ARG_EVENTS) return tagged
+        val args = tagged["args"] as? JsonArray ?: return tagged
+        val first = args.firstOrNull() as? JsonPrimitive ?: return tagged
+        if (!first.isString || first.content.isEmpty()) return tagged
+        val rewrittenArgs = JsonArray(
+            buildList(args.size) {
+                add(JsonPrimitive(encode(hostId, first.content)))
+                for (i in 1 until args.size) add(args[i])
+            },
+        )
+        return JsonObject(tagged + ("args" to rewrittenArgs))
+    }
+
     private fun rewrite(element: JsonElement, includeRequestId: Boolean, transform: (String) -> String): JsonElement =
         when (element) {
             is JsonObject -> JsonObject(
                 element.mapValues { (key, value) ->
                     when {
-                        (key in SCALAR_ID_KEYS || (includeRequestId && key == "requestId")) &&
+                        (key in SCALAR_ID_KEYS || (includeRequestId && key in EVENT_CORRELATION_KEYS)) &&
                             value is JsonPrimitive && value.isString ->
                             JsonPrimitive(transform(value.content))
                         key in ARRAY_ID_KEYS && value is JsonArray ->

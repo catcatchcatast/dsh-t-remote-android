@@ -1995,11 +1995,11 @@ class SessionStore(
                             listed = extractTitle(item.projections),
                             listedIsCurrent = item.projections?.kind != "cached",
                         )?.also { titleBySession[item.sessionId] = it }
-                        runningBySession.getOrPut(item.sessionId) { item.running }
+                        runningBySession[item.sessionId] = item.running
                         val built = SessionRow(
                             sessionId = item.sessionId,
                             title = title,
-                            running = runningBySession[item.sessionId] ?: item.running,
+                            running = item.running,
                             blank = effectiveBlank(item.blank, item.sessionId in engagedSessions),
                             parentSessionId = item.parentSessionId,
                             origin = item.origin,
@@ -2019,6 +2019,11 @@ class SessionStore(
                     }
                     // A session the host no longer lists has nothing left to remember.
                     engagedSessions.retainAll(sessionRows.keys)
+                    runningBySession.keys.retainAll(sessionRows.keys)
+                    val openId = currentId
+                    if (openId != null && previous[openId]?.running != sessionRows[openId]?.running) {
+                        rebuildCurrentLocked()
+                    }
                     emitSessionsLocked()
                 }
                 sessionSyncThrottle.markFresh()

@@ -561,7 +561,7 @@ class PeerMeshMuxSocket(
                     }
                     return
                 }
-                val tagged = PeerMeshIds.attachHostIds(frame, peer.id, includeRequestId = true)
+                val tagged = PeerMeshIds.tagRemoteEventFrame(frame, peer.id)
                 emitToClient(buildJsonObject {
                     put("type", "item")
                     put("streamId", cSid)
