@@ -74,10 +74,16 @@ import com.labteto.dshmobile.ui.components.DsIconButton
 import com.labteto.dshmobile.ui.components.FeatherIcons
 import com.labteto.dshmobile.ui.components.MascotMark
 import com.labteto.dshmobile.ui.components.MascotState
+import com.labteto.dshmobile.ui.components.PrtsLaserProgressBar
+import com.labteto.dshmobile.ui.components.PrtsStripeBand
+import com.labteto.dshmobile.ui.components.SidebarPanelIcon
 import com.labteto.dshmobile.ui.components.StateDot
 import com.labteto.dshmobile.ui.components.StateDotState
 import com.labteto.dshmobile.ui.components.localizedCount
 import com.labteto.dshmobile.ui.components.pressScale
+import com.labteto.dshmobile.ui.components.prtsCornerTriangle
+import com.labteto.dshmobile.ui.components.prtsHalftone
+import com.labteto.dshmobile.ui.components.prtsTopCatchlight
 import com.labteto.dshmobile.ui.components.rememberDsHaptics
 import com.labteto.dshmobile.ui.components.skeleton
 import com.labteto.dshmobile.ui.theme.DsAnimations
@@ -185,9 +191,12 @@ fun ChatTopBar(
      * decides (it is the one that sees the transcript scroll); the bar only draws what it is told.
      */
     tabsVisible: Boolean = true,
+    /** Opens the 1-tap frosted Hosts sheet from Chat. Null omits the compact Hosts pill. */
+    onOpenHosts: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val haptics = rememberDsHaptics()
     // Where the title's text starts: the bar's start padding, the list control (or the spacer that
     // stands in for it), the gap after it, and the block's own inset. The status row begins at the
@@ -195,26 +204,37 @@ fun ChatTopBar(
     val titleStart = DsSpacing.tiny +
         (if (listControl == ListControl.None) DsSpacing.small else DsSizes.touchTarget) +
         DsSpacing.tiny + TITLE_INSET
-    Column(modifier.fillMaxWidth().background(colors.bgBase)) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(colors.sidebar.copy(alpha = if (isDark) 0.90f else 0.92f))
+            .prtsHalftone(isDark),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .padding(start = DsSpacing.tiny, end = DsSpacing.medium),
+                .heightIn(min = 48.dp)
+                .padding(start = DsSpacing.tiny, end = DsSpacing.small),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DsSpacing.tiny),
         ) {
             when (listControl) {
-                ListControl.OpenDrawer -> DsIconButton(
-                    icon = FeatherIcons.Menu,
-                    contentDescription = stringResource(Res.string.chatlist_open),
-                    onClick = onOpenDrawer,
-                    tint = colors.labelSecondary,
-                    iconSize = 20.dp,
-                )
-                // The list is a pane: the same slot becomes its switch. The pane's own edge shows
-                // which way it goes, so the glyph is one drawing for both states and the words say
-                // what the tap will do.
+                ListControl.OpenDrawer -> {
+                    val openDesc = stringResource(Res.string.chatlist_open)
+                    Box(
+                        modifier = Modifier
+                            .size(DsSizes.touchTarget)
+                            .clip(DsShapes.chip)
+                            .clickable(role = Role.Button, onClickLabel = openDesc) {
+                                haptics.tap()
+                                onOpenDrawer()
+                            }
+                            .semantics { contentDescription = openDesc },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SidebarPanelIcon(tint = colors.labelSecondary, modifier = Modifier.size(19.dp))
+                    }
+                }
                 ListControl.Collapse, ListControl.Expand -> DsIconButton(
                     icon = FeatherIcons.Sidebar,
                     contentDescription = stringResource(
@@ -224,7 +244,6 @@ fun ChatTopBar(
                     tint = colors.labelSecondary,
                     iconSize = 20.dp,
                 )
-                // Nothing to open or hide: keep the bar's rhythm with a little start padding instead.
                 ListControl.None -> Spacer(Modifier.width(DsSpacing.small))
             }
             // The only elastic item in the row: it takes what the icons leave and wraps or ellipsizes
@@ -237,6 +256,32 @@ fun ChatTopBar(
                 onClick = { haptics.tap(); onOpenModels() },
                 modifier = Modifier.weight(1f),
             )
+            if (onOpenHosts != null) {
+                Row(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(DsShapes.chip)
+                        .background(colors.bgLayer2)
+                        .border(1.dp, colors.borderL2, DsShapes.chip)
+                        .prtsTopCatchlight(isDark)
+                        .prtsCornerTriangle(colors.accent, size = 4.dp)
+                        .clickable(role = Role.Button, onClickLabel = "远程主机") {
+                            haptics.tap()
+                            onOpenHosts()
+                        }
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    StateDot(StateDotState.Done, size = 5.dp)
+                    Text(
+                        text = "主机",
+                        style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                    )
+                }
+            }
             if (historyEnabled) {
                 DsIconButton(
                     icon = FeatherIcons.List,
@@ -312,6 +357,10 @@ fun ChatTopBar(
             }
         }
         BarHairline()
+        PrtsStripeBand(accent = running)
+        if (running) {
+            PrtsLaserProgressBar()
+        }
     }
 }
 

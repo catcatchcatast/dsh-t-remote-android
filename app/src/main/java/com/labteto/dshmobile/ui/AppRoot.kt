@@ -136,6 +136,7 @@ fun AppRoot(viewModel: AppViewModel = hiltViewModel()) {
         LocalSessionStore provides sessionStore,
         LocalAttachmentImage provides TranscriptAttachmentImage,
         LocalReasoningContent provides TranscriptReasoningContent,
+        com.labteto.dshmobile.ui.theme.LocalDrawerCompactDensity provides settings.drawerCompactDensity,
     ) {
     DshTheme(
         customization = customization,
@@ -217,14 +218,8 @@ fun AppRoot(viewModel: AppViewModel = hiltViewModel()) {
         var pairUrl by rememberSaveable { mutableStateOf<String?>(null) }
         val route = rootRouteOf(connection.phase, connection.hasConnected, showSettings = showSettings, showPair = showPair)
 
-        // The Ink launch moment: the system splash hands off to this frame, which then fades into
-        // whatever route the saved session resolves to. Held just long enough to read the name —
-        // not so long that it becomes a second splash to sit through.
-        var splashVisible by rememberSaveable { mutableStateOf(true) }
-        LaunchedEffect(Unit) {
-            delay(720)
-            splashVisible = false
-        }
+        // Instant entry with no in-app splash overlay (per user preference).
+        val splashVisible = false
 
         // Desktop web plugin items over the chat, when the harness has the dsh-ui-sync companion.
         val uiAddons = rememberUiAddonsHost()

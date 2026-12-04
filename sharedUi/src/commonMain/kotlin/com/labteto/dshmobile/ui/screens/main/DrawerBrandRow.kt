@@ -4,14 +4,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
@@ -19,11 +25,18 @@ import androidx.compose.ui.unit.dp
 import com.labteto.dshmobile.connection.ConnectionPhase
 import com.labteto.dshmobile.shared.resources.Res
 import com.labteto.dshmobile.shared.resources.common_offline
+import com.labteto.dshmobile.shared.resources.common_search
 import com.labteto.dshmobile.shared.resources.settings_title
 import com.labteto.dshmobile.ui.components.DsIconButton
 import com.labteto.dshmobile.ui.components.DsIcons
+import com.labteto.dshmobile.ui.components.FeatherIcons
 import com.labteto.dshmobile.ui.components.MascotMark
 import com.labteto.dshmobile.ui.components.MascotState
+import com.labteto.dshmobile.ui.components.PrtsInvertedTag
+import com.labteto.dshmobile.ui.components.QrScanIcon
+import com.labteto.dshmobile.ui.components.RhineInfinityMark
+import com.labteto.dshmobile.ui.components.clickable
+import com.labteto.dshmobile.ui.theme.DsShapes
 import com.labteto.dshmobile.ui.theme.DsSizes
 import com.labteto.dshmobile.ui.theme.DsSpacing
 import com.labteto.dshmobile.ui.theme.DsTheme
@@ -97,60 +110,135 @@ fun DrawerBrandRow(
     onSettings: (() -> Unit)?,
     modifier: Modifier = Modifier,
     pinControl: (@Composable () -> Unit)? = null,
+    onlineHostCount: Int? = null,
+    totalHostCount: Int? = null,
+    onSearch: (() -> Unit)? = null,
+    searchOpen: Boolean = false,
+    onQrScan: (() -> Unit)? = null,
+    moreControl: (@Composable () -> Unit)? = null,
 ) {
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val label = harnessPillLabel(hostName, phase)
+    val pillDisplayLabel = if (totalHostCount != null && totalHostCount > 0 && onlineHostCount != null) {
+        "$onlineHostCount/$totalHostCount 在线"
+    } else {
+        harnessPillLabel(hostName, phase)
+    }
+    val hasExtraActions = onSearch != null || onQrScan != null || moreControl != null
     val wordmarkStart = 2.dp
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val showWordmark = remember(maxWidth, label, onPill != null, onSettings != null, pinControl != null, density.density, density.fontScale, measurer) {
+        val showWordmark = remember(
+            maxWidth,
+            pillDisplayLabel,
+            onPill != null,
+            onSettings != null,
+            pinControl != null,
+            hasExtraActions,
+            density.density,
+            density.fontScale,
+            measurer,
+        ) {
             fun widthOf(text: String, style: TextStyle): Dp = with(density) {
                 measurer.measure(text, style, softWrap = false, maxLines = 1).size.width.toDp()
             }
-            // The pin and the gear each take a touch target, with the row's gap around each.
             val pinnedAction = if (pinControl != null) DsSpacing.xsmall + DsSizes.touchTarget else 0.dp
+            val extraWidth = (if (onSearch != null) 30.dp else 0.dp) +
+                (if (onQrScan != null) 30.dp else 0.dp) +
+                (if (moreControl != null) 30.dp else 0.dp)
+            val tagWidth = if (hasExtraActions) 32.dp else widthOf("DSH", DsType.large20) + wordmarkStart
             brandShowsWordmark(
                 rowWidth = maxWidth,
-                wordmark = widthOf("DSH", DsType.large20) + wordmarkStart,
-                pill = harnessPillNaturalWidth(widthOf(label, DsType.small13Strong), hasCaret = onPill != null),
+                wordmark = tagWidth,
+                pill = harnessPillNaturalWidth(widthOf(pillDisplayLabel, DsType.small13Strong), hasCaret = onPill != null),
                 gap = DsSpacing.xsmall,
-                actionWidth = pinnedAction + (if (onSettings != null) DsSizes.touchTarget else 0.dp),
+                actionWidth = pinnedAction + extraWidth + (if (onSettings != null) DsSizes.touchTarget else 0.dp),
             )
         }
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DsSpacing.xsmall),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DsSpacing.xsmall),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                MascotMark(state = MascotState.Idle, size = BrandMark)
+                MascotMark(state = MascotState.Idle, size = if (hasExtraActions) 22.dp else BrandMark)
+                HarnessPill(
+                    name = hostName,
+                    phase = phase,
+                    onClick = onPill,
+                    labelOverride = if (totalHostCount != null && totalHostCount > 0 && onlineHostCount != null) {
+                        pillDisplayLabel
+                    } else {
+                        null
+                    },
+                    compact = hasExtraActions,
+                )
                 if (showWordmark) {
-                    Text(
-                        "DSH",
-                        style = DsType.large20,
-                        color = colors.labelPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(start = wordmarkStart),
+                    if (isDark) {
+                        PrtsInvertedTag("DSH")
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            RhineInfinityMark(color = colors.accent)
+                            PrtsInvertedTag("RL")
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+            }
+            if (onSearch != null) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(DsShapes.chip)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(Res.string.common_search),
+                            onClick = onSearch,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        FeatherIcons.Search,
+                        contentDescription = stringResource(Res.string.common_search),
+                        tint = if (searchOpen) colors.accent else colors.labelSecondary,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-                // The pill is pushed to the end of what is left and shrinks to it.
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    HarnessPill(name = hostName, phase = phase, onClick = onPill)
+            }
+            if (onQrScan != null) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(DsShapes.chip)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "扫码添加主机",
+                            onClick = onQrScan,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    QrScanIcon(tint = colors.accent, modifier = Modifier.size(16.dp))
                 }
             }
+            moreControl?.invoke()
             pinControl?.invoke()
             if (onSettings != null) {
                 DsIconButton(
                     icon = DsIcons.SettingsOutlined,
                     contentDescription = stringResource(Res.string.settings_title),
                     onClick = onSettings,
-                    tint = colors.labelTertiary,
-                    iconSize = 20.dp,
+                    tint = colors.labelSecondary,
+                    iconSize = 18.dp,
                 )
             }
         }

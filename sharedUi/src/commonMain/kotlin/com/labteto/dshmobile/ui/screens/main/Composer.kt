@@ -122,6 +122,8 @@ import com.labteto.dshmobile.ui.components.contextUsedText
 import com.labteto.dshmobile.ui.components.FeatherIcons
 import com.labteto.dshmobile.ui.components.DsFullScreenPage
 import com.labteto.dshmobile.ui.components.DsIconButton
+import com.labteto.dshmobile.ui.components.prtsTopCatchlight
+import com.labteto.dshmobile.ui.components.prtsTopSpecularBeam
 import com.labteto.dshmobile.ui.components.rememberDsHaptics
 import com.labteto.dshmobile.ui.components.skeleton
 import com.labteto.dshmobile.ui.theme.DsAnimations
@@ -351,8 +353,13 @@ fun Composer(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         tray = { AttachmentTray(attachments, onRemoveAttachment, onRetryAttachment) },
     ) {
+    val isDark = DsTheme.isDark
     Surface(
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .prtsTopCatchlight(isDark)
+            .prtsTopSpecularBeam(colors.accent),
         shape = DsShapes.composer,
         color = colors.composerCard,
         border = BorderStroke(1.dp, if (fieldFocused) colors.accent else colors.borderL2),

@@ -171,6 +171,9 @@ fun ChatScreen(
     var panelKey by remember { mutableStateOf<ComposerKey?>(null) }
     var feedback by remember { mutableStateOf<Triple<ComposerKey, String, Boolean>?>(null) }
     var sheet by remember { mutableStateOf<ChatSheet?>(null) }
+    var hostsSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var qrScanOpen by rememberSaveable { mutableStateOf(false) }
+    var fullTailnetOpen by rememberSaveable { mutableStateOf(false) }
     // A message chosen from the history sheet, waiting for the transcript to scroll to it. Held
     // here rather than inside the transcript because the pick is made in a sheet that outlives no
     // layout of its own, and it has to survive the sheet closing.
@@ -565,6 +568,7 @@ fun ChatScreen(
                 sessionOpen = currentSessionId != null,
                 teamAvailable = agentTeam != null,
                 onOpenTeam = { sheet = ChatSheet.Team },
+                onOpenHosts = { hostsSheetOpen = true },
             )
         },
         notices = {
@@ -862,6 +866,26 @@ fun ChatScreen(
             LaunchedEffect(Unit) { sheet = null }
         }
         null -> Unit
+    }
+
+    com.labteto.dshmobile.tailnet.HostQuickSheet(
+        open = hostsSheetOpen,
+        onDismiss = { hostsSheetOpen = false },
+        onOpenQrScan = { qrScanOpen = true },
+        onOpenFullTailnet = { fullTailnetOpen = true },
+        currentHostName = connection.host?.name ?: connection.host?.host,
+    )
+
+    com.labteto.dshmobile.tailnet.DirectQrScanOverlay(
+        open = qrScanOpen,
+        onDismiss = { qrScanOpen = false },
+        onFallbackManual = { fullTailnetOpen = true },
+    )
+
+    if (fullTailnetOpen) {
+        com.labteto.dshmobile.tailnet.EmbeddedTailnetScreen(
+            onClose = { fullTailnetOpen = false },
+        )
     }
 }
 

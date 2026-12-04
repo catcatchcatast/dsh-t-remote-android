@@ -110,9 +110,10 @@ fun DsButton(
         DsButtonSize.Small -> DsSizes.buttonCompact
         DsButtonSize.Large -> DsSizes.buttonLarge
     }
-    val shape = when (size) {
-        DsButtonSize.Normal, DsButtonSize.Small -> DsShapes.control
-        DsButtonSize.Large -> DsShapes.buttonLarge
+    val shape = when {
+        variant == DsButtonVariant.Primary || variant == DsButtonVariant.Info || variant == DsButtonVariant.Attention -> DsShapes.ctaChamfer
+        size == DsButtonSize.Large -> DsShapes.buttonLarge
+        else -> DsShapes.control
     }
     val horizontalPadding = when (size) {
         DsButtonSize.Normal -> 16.dp

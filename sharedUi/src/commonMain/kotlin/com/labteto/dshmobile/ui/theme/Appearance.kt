@@ -91,10 +91,10 @@ enum class AccentPalette(
     val onLight: Color,
 ) {
     Ink(
-        key = "ink", label = "Ink blue",
-        dark = Color(0xFF6E9BFF), darkHover = Color(0xFF82AAFF), darkSoft = Color(0xFF141A2B),
-        onDark = Color(0xFF0B0C0F),
-        light = Color(0xFF3D5FE0), lightHover = Color(0xFF2F4FCB), lightSoft = Color(0xFFE7ECFB),
+        key = "ink", label = "PRTS / Rhine",
+        dark = Color(0xFF38DCF4), darkHover = Color(0xFF67E8F9), darkSoft = Color(0xFF0E2530),
+        onDark = Color(0xFF041318),
+        light = Color(0xFFE05A1E), lightHover = Color(0xFFF26F29), lightSoft = Color(0xFFFCE9DF),
         onLight = Color(0xFFFFFFFF),
     ),
     Violet(

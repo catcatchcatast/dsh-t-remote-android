@@ -96,6 +96,8 @@ import com.labteto.dshmobile.ui.components.StateDot
 import com.labteto.dshmobile.ui.components.StateDotState
 import com.labteto.dshmobile.ui.components.clickable
 import com.labteto.dshmobile.ui.components.localizedCount
+import com.labteto.dshmobile.ui.components.prtsCornerTriangle
+import com.labteto.dshmobile.ui.components.prtsTopCatchlight
 import com.labteto.dshmobile.ui.components.relativeTime
 import com.labteto.dshmobile.ui.components.scrollEdgeCue
 import com.labteto.dshmobile.ui.theme.DsShapes
@@ -118,33 +120,42 @@ import org.jetbrains.compose.resources.stringResource
  * ([onClick] null) the pill only reports, and has no caret.
  */
 @Composable
-internal fun HarnessPill(name: String, phase: ConnectionPhase, onClick: (() -> Unit)?) {
+internal fun HarnessPill(
+    name: String,
+    phase: ConnectionPhase,
+    onClick: (() -> Unit)?,
+    labelOverride: String? = null,
+    compact: Boolean = false,
+) {
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val dot = when (phase) {
         ConnectionPhase.CONNECTED -> StateDotState.Done
         ConnectionPhase.CONNECTING, ConnectionPhase.RECONNECTING -> StateDotState.Warning
         ConnectionPhase.DISCONNECTED -> StateDotState.Idle
     }
-    val label = harnessPillLabel(name, phase)
-    // Drawn 36dp (the same as a filter chip, so the two read as one family), inside a 48dp target.
+    val label = labelOverride ?: harnessPillLabel(name, phase)
+    val pillHeight = if (compact) 28.dp else DsSizes.chip
     Row(
         modifier = Modifier
             .widthIn(max = HarnessPillMaxWidth)
-            .minimumInteractiveComponentSize()
-            .height(DsSizes.chip)
-            .clip(DsShapes.pillFull)
+            .then(if (compact) Modifier else Modifier.minimumInteractiveComponentSize())
+            .height(pillHeight)
+            .clip(DsShapes.chip)
             .background(colors.bgLayer2)
-            .border(1.dp, colors.borderL2, DsShapes.pillFull)
+            .border(1.dp, colors.borderL2, DsShapes.chip)
+            .prtsTopCatchlight(isDark)
+            .then(if (onClick != null) Modifier.prtsCornerTriangle(colors.accent, size = 5.dp) else Modifier)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = HarnessPillPadding),
+            .padding(horizontal = if (compact) 8.dp else HarnessPillPadding),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(HarnessPillGap),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else HarnessPillGap),
     ) {
-        StateDot(dot, size = HarnessPillDot)
+        StateDot(dot, size = if (compact) 6.dp else HarnessPillDot)
         Text(
             label,
-            style = DsType.small13Strong,
-            color = colors.labelSecondary,
+            style = if (compact) DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium) else DsType.small13Strong,
+            color = colors.labelPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
@@ -154,7 +165,7 @@ internal fun HarnessPill(name: String, phase: ConnectionPhase, onClick: (() -> U
                 DsIcons.KeyboardArrowDown,
                 contentDescription = null,
                 tint = colors.labelTertiary,
-                modifier = Modifier.size(HarnessPillCaret),
+                modifier = Modifier.size(if (compact) 13.dp else HarnessPillCaret),
             )
         }
     }
@@ -449,6 +460,203 @@ internal fun DrawerFilterRow(
             )
         }
         ReorderHint(visible = holding, text = hintShown, pressing = pressing, onDone = onDone)
+    }
+}
+
+/**
+ * Compact 36dp V6.7 filter strip: scrollable underlined host & quick-status tabs on the left
+ * ("全部", paired hosts, optional "运行中 N" / "待确认 N" / "已归档") and the sliding "项目 / 时间"
+ * segmented switch on the right.
+ */
+@Composable
+internal fun PrtsDrawerFilterStrip(
+    hostTabs: List<Pair<String?, String>>,
+    selectedHostId: String?,
+    onSelectHost: (String?) -> Unit,
+    filter: DrawerFilter,
+    onFilter: (DrawerFilter) -> Unit,
+    runningCount: Int,
+    needsYouCount: Int,
+    sort: String,
+    onSelectSort: (String) -> Unit,
+    holding: Boolean,
+    hint: String,
+    pressing: Boolean,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DsTheme.colors
+    var hintShown by remember { mutableStateOf("") }
+    if (hint.isNotEmpty()) hintShown = hint
+    val stripAlpha by animateFloatAsState(if (holding) 0f else 1f, tween(140), label = "stripAlpha")
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(36.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .alpha(stripAlpha)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val fadeBg = colors.sidebar
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .drawWithContent {
+                        drawContent()
+                        val fadeW = 22.dp.toPx()
+                        val startX = (size.width - fadeW).coerceAtLeast(0f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, fadeBg),
+                                startX = startX,
+                                endX = size.width,
+                            ),
+                            topLeft = Offset(startX, 0f),
+                            size = Size(fadeW, size.height),
+                        )
+                    }
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                hostTabs.forEach { (hostId, label) ->
+                    val active = filter == DrawerFilter.All && selectedHostId == hostId
+                    PrtsUnderlineTab(
+                        label = label,
+                        selected = active,
+                        onClick = {
+                            onFilter(DrawerFilter.All)
+                            onSelectHost(hostId)
+                        },
+                    )
+                }
+                if (runningCount > 0 || filter == DrawerFilter.Running) {
+                    PrtsUnderlineTab(
+                        label = "运行中 $runningCount",
+                        selected = filter == DrawerFilter.Running,
+                        onClick = {
+                            onSelectHost(null)
+                            onFilter(if (filter == DrawerFilter.Running) DrawerFilter.All else DrawerFilter.Running)
+                        },
+                    )
+                }
+                if (needsYouCount > 0 || filter == DrawerFilter.NeedsYou) {
+                    PrtsUnderlineTab(
+                        label = "待确认 $needsYouCount",
+                        selected = filter == DrawerFilter.NeedsYou,
+                        warn = needsYouCount > 0,
+                        onClick = {
+                            onSelectHost(null)
+                            onFilter(if (filter == DrawerFilter.NeedsYou) DrawerFilter.All else DrawerFilter.NeedsYou)
+                        },
+                    )
+                }
+                PrtsUnderlineTab(
+                    label = stringResource(Res.string.chatlist_archived),
+                    selected = filter == DrawerFilter.Archived,
+                    onClick = {
+                        onSelectHost(null)
+                        onFilter(if (filter == DrawerFilter.Archived) DrawerFilter.All else DrawerFilter.Archived)
+                    },
+                )
+            }
+            // Sliding "项目 / 时间" segmented switch
+            val isTimeSort = sort == SORT_UPDATED
+            Row(
+                modifier = Modifier
+                    .width(84.dp)
+                    .height(24.dp)
+                    .clip(DsShapes.chip)
+                    .background(colors.bgLayer2)
+                    .border(1.dp, colors.borderL2, DsShapes.chip)
+                    .padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(SORT_PROJECT to "项目", SORT_UPDATED to "时间").forEach { (key, title) ->
+                    val selected = (key == SORT_UPDATED) == isTimeSort
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(20.dp)
+                            .clip(DsShapes.chip)
+                            .background(if (selected) colors.bgLayer3 else Color.Transparent)
+                            .drawWithContent {
+                                drawContent()
+                                if (selected) {
+                                    val barH = 1.5.dp.toPx()
+                                    drawRect(
+                                        color = colors.accent,
+                                        topLeft = Offset(0f, size.height - barH),
+                                        size = Size(size.width, barH),
+                                    )
+                                }
+                            }
+                            .clickable(role = Role.RadioButton) { onSelectSort(key) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = title,
+                            style = DsType.caption11.copy(
+                                fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
+                            ),
+                            color = if (selected) colors.labelPrimary else colors.labelTertiary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        ReorderHint(visible = holding, text = hintShown, pressing = pressing, onDone = onDone)
+    }
+}
+
+@Composable
+private fun PrtsUnderlineTab(
+    label: String,
+    selected: Boolean,
+    warn: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = DsTheme.colors
+    val underline = if (warn) colors.warn else colors.accent
+    Box(
+        modifier = Modifier
+            .height(36.dp)
+            .drawWithContent {
+                drawContent()
+                if (selected) {
+                    val barH = 2.dp.toPx()
+                    drawRect(
+                        color = underline,
+                        topLeft = Offset(0f, size.height - barH),
+                        size = Size(size.width, barH),
+                    )
+                }
+            }
+            .clickable(role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = DsType.label12.copy(
+                fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+            ),
+            color = when {
+                selected -> colors.labelPrimary
+                warn -> colors.warnLabel
+                else -> colors.labelTertiary
+            },
+            maxLines = 1,
+        )
     }
 }
 

@@ -16,11 +16,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -71,19 +80,54 @@ fun UserBubble(
     holdLabel: String = "",
 ) {
     val colors = DsTheme.colors
-    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+    val isDark = DsTheme.isDark
+    val collapsible = remember(text) { text.length > 105 || text.count { it == '\n' } >= 3 }
+    var expanded by remember(text) { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (onHold != null) Modifier.holdable(holdLabel, onHold = onHold) else Modifier)
+            .clip(DsShapes.bubbleUser)
+            .background(colors.userBubble)
+            .border(1.dp, colors.borderL2, DsShapes.bubbleUser)
+            .prtsTopCatchlight(isDark)
+            .prtsCornerTriangle(colors.accent, size = 6.dp)
+            .drawBehind {
+                drawRect(
+                    color = colors.accent,
+                    topLeft = Offset.Zero,
+                    size = Size(2.dp.toPx(), size.height),
+                )
+            }
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            PrtsInvertedTag("REQ")
+            if (collapsible) {
+                Text(
+                    text = if (expanded) "收起" else "展开全文",
+                    style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                    color = colors.accent,
+                    modifier = Modifier
+                        .clip(DsShapes.chip)
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+        }
         Text(
-            text,
-            // The message reads in its own language, not the app's (#163).
+            text = text,
             style = DsType.bubbleText.copy(textDirection = TextDirection.Content),
             color = colors.labelPrimary,
-            modifier = Modifier
-                .widthIn(max = minOf(525.dp, maxWidth * 0.82f))
-                // Only the bubble holds, not the empty width beside it: a press in the gutter of a
-                // scrolling transcript is a scroll that has not started yet.
-                .then(if (onHold != null) Modifier.holdable(holdLabel, onHold = onHold) else Modifier)
-                .background(colors.userBubble, DsShapes.bubbleUser)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+            maxLines = if (!collapsible || expanded) Int.MAX_VALUE else 3,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

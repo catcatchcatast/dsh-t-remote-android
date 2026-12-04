@@ -18,7 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,14 +84,20 @@ fun hostStateColor(state: PeerConnectionState): Color = when (state) {
 @Composable
 fun HostStatusDot(
     state: PeerConnectionState,
-    size: androidx.compose.ui.unit.Dp = 7.dp,
+    size: androidx.compose.ui.unit.Dp = 6.dp,
     modifier: Modifier = Modifier,
 ) {
+    val colors = DsTheme.colors
+    val dotColor = when (state) {
+        PeerConnectionState.CONNECTED -> colors.onlineStatus
+        PeerConnectionState.CONNECTING -> colors.warn
+        PeerConnectionState.OFFLINE -> colors.labelDimmed
+    }
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(hostStateColor(state)),
+            .rotate(45f)
+            .background(dotColor, RectangleShape),
     )
 }
 

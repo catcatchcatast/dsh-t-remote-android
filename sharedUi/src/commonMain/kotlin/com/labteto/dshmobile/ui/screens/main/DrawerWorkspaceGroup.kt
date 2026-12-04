@@ -4,9 +4,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
@@ -23,8 +25,11 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.labteto.dshmobile.data.SessionRow
 import com.labteto.dshmobile.shared.resources.Res
 import com.labteto.dshmobile.shared.resources.chatlist_move_down
@@ -32,12 +37,11 @@ import com.labteto.dshmobile.shared.resources.chatlist_move_up
 import com.labteto.dshmobile.shared.resources.chatlist_project_collapse
 import com.labteto.dshmobile.shared.resources.chatlist_project_expand
 import com.labteto.dshmobile.ui.components.DsIcons
-import com.labteto.dshmobile.ui.components.DsPill
+import com.labteto.dshmobile.ui.components.FeatherIcons
 import com.labteto.dshmobile.ui.components.clickable
 import com.labteto.dshmobile.ui.components.rememberDsHaptics
 import com.labteto.dshmobile.ui.theme.DsAnimations
 import com.labteto.dshmobile.ui.theme.DsShapes
-import com.labteto.dshmobile.ui.theme.DsSizes
 import com.labteto.dshmobile.ui.theme.DsSpacing
 import com.labteto.dshmobile.ui.theme.DsTheme
 import com.labteto.dshmobile.ui.theme.DsType
@@ -69,9 +73,11 @@ internal fun LazyListScope.workspaceGroups(
     onNewSessionInWorkspace: ((com.labteto.dshmobile.data.WorkspaceRow) -> Unit)? = null,
     rows: LazyListScope.(root: SessionRow, block: SessionBlock) -> Unit,
 ) {
+    var visibleGroupIdx = 0
     blocks.forEach { block ->
         val passing = block.roots.filter(passes)
         if (passing.isEmpty()) return@forEach
+        val groupIdx = visibleGroupIdx++
         val title = block.workspace?.let { it.title.ifBlank { basename(it.path) } } ?: otherName
         val collapsed = isCollapsed(block.key)
         val heldProject = reorder.groupKey == PROJECTS_GROUP && reorder.draggedId == block.key
@@ -88,6 +94,7 @@ internal fun LazyListScope.workspaceGroups(
                 onToggle = { onCollapse(block.key, !collapsed) },
                 reorder = reorder,
                 blockKey = block.key,
+                groupIndex = groupIdx,
                 hostBadge = badge,
                 onNewSession = if (workspaceRow != null && onNewSessionInWorkspace != null) {
                     { onNewSessionInWorkspace(workspaceRow) }
@@ -141,6 +148,7 @@ internal fun ProjectHeader(
     drag: RowDrag?,
     hostBadge: com.labteto.dshmobile.core.wire.HostBadgeInfo? = null,
     onNewSession: (() -> Unit)? = null,
+    groupIndex: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val colors = DsTheme.colors
@@ -154,97 +162,152 @@ internal fun ProjectHeader(
     val moveDown = stringResource(Res.string.chatlist_move_down)
     val toggleLabel = stringResource(if (collapsed) Res.string.chatlist_project_expand else Res.string.chatlist_project_collapse, title)
     val held = drag != null && reorder.draggedId == blockKey && reorder.groupKey == PROJECTS_GROUP
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = DsSpacing.small)
-            .reorderPresentation(reorder, if (drag != null) blockKey else null, blockKey)
-            .clip(DsShapes.row)
-            .background(if (held) colors.bgLayer2 else Color.Transparent)
-            .then(if (held) Modifier.border(1.dp, colors.borderL3, DsShapes.row) else Modifier),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val indexText = (groupIndex + 1).toString().padStart(2, '0')
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (groupIndex > 0) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 6.dp)
+                    .height(1.dp)
+                    .background(colors.borderL1),
+            )
+        }
         Row(
             modifier = Modifier
-                .weight(1f)
-                .heightIn(min = DsSizes.touchTarget)
-                .clickable(role = Role.Button, onClickLabel = toggleLabel) {
-                    haptics.tap()
-                    onToggle()
-                }
-                // After the tap handler: once the hold is taken, the release is not read as a tap.
-                .then(if (drag != null) Modifier.reorderOnLongPress(reorder, drag.onPickUp) else Modifier)
-                .semantics {
-                    if (drag != null) {
-                        customActions = buildList {
-                            if (drag.canMoveUp) add(CustomAccessibilityAction(moveUp) { drag.onStep(-1) })
-                            if (drag.canMoveDown) add(CustomAccessibilityAction(moveDown) { drag.onStep(1) })
+                .fillMaxWidth()
+                .padding(top = if (groupIndex == 0) 4.dp else 0.dp)
+                .reorderPresentation(reorder, if (drag != null) blockKey else null, blockKey)
+                .clip(DsShapes.row)
+                .background(if (held) colors.bgLayer2 else Color.Transparent)
+                .then(if (held) Modifier.border(1.dp, colors.borderL3, DsShapes.row) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(30.dp)
+                    .clickable(role = Role.Button, onClickLabel = toggleLabel) {
+                        haptics.tap()
+                        onToggle()
+                    }
+                    .then(if (drag != null) Modifier.reorderOnLongPress(reorder, drag.onPickUp) else Modifier)
+                    .semantics {
+                        if (drag != null) {
+                            customActions = buildList {
+                                if (drag.canMoveUp) add(CustomAccessibilityAction(moveUp) { drag.onStep(-1) })
+                                if (drag.canMoveDown) add(CustomAccessibilityAction(moveDown) { drag.onStep(1) })
+                            }
                         }
                     }
-                }
-                .padding(horizontal = DsSpacing.small),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DsSpacing.small),
-        ) {
-            Icon(
-                DsIcons.ChevronRight,
-                contentDescription = null,
-                tint = colors.labelTertiary,
-                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = chevron },
-            )
-            Row(
-                modifier = Modifier.weight(1f),
+                    .padding(start = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(DsSpacing.small),
-            ) {
-                Text(
-                    title,
-                    style = DsType.label12,
-                    color = colors.labelSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                DsPill(text = count.toString())
-            }
-            if (hostBadge != null) {
-                DrawerHostBadge(badge = hostBadge)
-            }
-        }
-        if (onNewSession != null) {
-            androidx.compose.foundation.layout.Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(androidx.compose.foundation.shape.CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "New session in $title") {
-                        haptics.tap()
-                        onNewSession()
-                    },
-                contentAlignment = Alignment.Center,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    DsIcons.Add,
-                    contentDescription = "New session in $title",
+                    DsIcons.ChevronRight,
+                    contentDescription = null,
                     tint = colors.labelTertiary,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = chevron },
                 )
+                Text(
+                    text = indexText,
+                    style = DsType.caption11.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                    ),
+                    color = colors.labelDimmed,
+                    maxLines = 1,
+                )
+                Icon(
+                    FeatherIcons.Folder,
+                    contentDescription = null,
+                    tint = colors.labelTertiary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    title,
+                    style = DsType.small13Strong.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hostBadge != null) {
+                    DrawerHostBadge(badge = hostBadge)
+                } else {
+                    Text(
+                        text = count.toString(),
+                        style = DsType.caption11.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+                        color = colors.labelDimmed,
+                    )
+                }
+            }
+            if (onNewSession != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(26.dp)
+                        .clip(DsShapes.chip)
+                        .clickable(role = Role.Button, onClickLabel = "New session in $title") {
+                            haptics.tap()
+                            onNewSession()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        DsIcons.Add,
+                        contentDescription = "New session in $title",
+                        tint = colors.labelSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
         }
     }
 }
 
-/** A date group heading: the mock's quiet uppercase "TODAY". */
+/** A Desktop-DSH-style date group heading ("今天", "一天前", "两天前", ...). */
 @Composable
-internal fun DateHeading(text: String, modifier: Modifier = Modifier) {
+internal fun DateHeading(
+    text: String,
+    modifier: Modifier = Modifier,
+    count: Int? = null,
+    showTopDivider: Boolean = false,
+) {
     val colors = DsTheme.colors
-    Text(
-        text.uppercase(),
-        style = DsType.label12,
-        color = colors.labelTertiary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(bottom = 2.dp),
-    )
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (showTopDivider) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 4.dp)
+                    .height(1.dp)
+                    .background(colors.borderL1),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text,
+                style = DsType.label12.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                color = colors.labelTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (count != null) {
+                Text(
+                    count.toString(),
+                    style = DsType.caption11.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+                    color = colors.labelDimmed,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
 }

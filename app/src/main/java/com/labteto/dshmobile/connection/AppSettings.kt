@@ -127,4 +127,6 @@ data class AppSettings(
      * it is off the app asks nobody for exchange rates. Per device.
      */
     val balanceCurrency: String = BalanceCurrency.OFF,
+    /** High-density 36dp session rows in the side drawer (false = 41dp comfort rows). */
+    val drawerCompactDensity: Boolean = true,
 )

@@ -751,35 +751,43 @@ private fun MdBlockquote(block: MdBlock.Blockquote) {
 @Composable
 private fun CodeBlock(lang: String?, code: String, modifier: Modifier = Modifier) {
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val clipboard = LocalClipboardManager.current
-    // The same sideways-scrolling block the tool cards use, left to right whatever the message's
-    // language is. Its wrap switch sits in the banner, with the copy button.
     val blockId = "message:" + code.hashCode()
     val wrap = rememberCodeWrap(blockId)
     val long = remember(code) { hasLongLine(code) }
+    val lineCount = remember(code) { code.count { it == '\n' } + 1 }
+    val foldable = lineCount > 8
+    var codeExpanded by remember(blockId) { mutableStateOf(!foldable) }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(DsShapes.code)
             .background(colors.codeBlockBg)
-            .border(1.dp, colors.borderL1, DsShapes.code),
+            .border(1.dp, colors.borderL2, DsShapes.code)
+            .prtsTopCatchlight(isDark),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.codeBlockBanner)
-                .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                .then(if (foldable) Modifier.clickable(role = Role.Button) { codeExpanded = !codeExpanded } else Modifier)
+                .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                lang ?: stringResource(Res.string.tool_copy_code),
+                buildString {
+                    append(lang?.takeIf { it.isNotBlank() } ?: "CODE")
+                    if (foldable) append(" · ${lineCount} 行")
+                },
                 style = DsType.mono12,
                 color = colors.labelTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (long) WrapToggle(wrap)
+            if (codeExpanded && long) WrapToggle(wrap)
             DsIconButton(
                 icon = DsIcons.ContentCopyFilled,
                 contentDescription = stringResource(Res.string.tool_copy_code),
@@ -787,20 +795,29 @@ private fun CodeBlock(lang: String?, code: String, modifier: Modifier = Modifier
                 iconSize = 15.dp,
                 tint = colors.labelTertiary,
             )
+            if (foldable) {
+                Text(
+                    text = if (codeExpanded) "收起" else "展开",
+                    style = DsType.caption11.copy(fontWeight = FontWeight.Medium),
+                    color = colors.accent,
+                    modifier = Modifier
+                        .clip(DsShapes.chip)
+                        .clickable(role = Role.Button) { codeExpanded = !codeExpanded }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
         }
-        // Highlighting is resolved in the pure-JVM core lexer; this layer only maps its token
-        // kinds to theme colors, so a merge that rewrites the renderer cannot break the tokenizer
-        // and a theme change cannot break the lexer. The palette is scheme-aware now: the old fixed
-        // light-theme tints were unreadable on the Ink canvas.
-        val highlighted = remember(code, lang, colors) { codeAnnotated(code, lang, colors) }
-        CodeText(
-            highlighted,
-            blockId = blockId,
-            fadeColor = colors.codeBlockBg,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            wrap = wrap,
-            showToggle = false,
-        )
+        if (codeExpanded) {
+            val highlighted = remember(code, lang, colors) { codeAnnotated(code, lang, colors) }
+            CodeText(
+                highlighted,
+                blockId = blockId,
+                fadeColor = colors.codeBlockBg,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                wrap = wrap,
+                showToggle = false,
+            )
+        }
     }
 }
 

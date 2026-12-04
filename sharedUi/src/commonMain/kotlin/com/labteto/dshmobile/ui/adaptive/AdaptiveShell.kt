@@ -82,7 +82,7 @@ fun sessionListControl(
 }
 
 /** The share of a phone's width the chat list drawer takes; the rest is the strip you tap to go back. */
-private const val DrawerWidthFraction = 0.9f
+private const val DrawerWidthFraction = 0.86f
 
 /**
  * The frame the main screen sits in: where the chat list, the chat and Details go for a [ShellPlan].
@@ -138,8 +138,10 @@ fun AdaptiveShell(
     val chatSlot = remember { movableContentOf { currentChat() } }
 
     if (plan.kind == ShellKind.Compact || overlayList) {
+        val shellColors = DsTheme.colors
         ModalNavigationDrawer(
             drawerState = drawerState,
+            scrimColor = shellColors.overlayMask,
             modifier = modifier,
             drawerContent = {
                 // The sheet supplies the system back handling, predictive back included: the drawer
@@ -148,11 +150,22 @@ fun AdaptiveShell(
                 ModalDrawerSheet(
                     drawerState = drawerState,
                     drawerShape = RectangleShape,
-                    drawerContainerColor = DsTheme.colors.sidebar,
+                    drawerContainerColor = shellColors.sidebar,
                     windowInsets = WindowInsets(0, 0, 0, 0),
-                    modifier = if (overlayListWidth != null) Modifier.width(overlayListWidth)
-                        else Modifier.fillMaxWidth(DrawerWidthFraction),
-                ) { listSlot(false) }
+                    modifier = (if (overlayListWidth != null) Modifier.width(overlayListWidth)
+                        else Modifier.fillMaxWidth(DrawerWidthFraction)),
+                ) {
+                    Box(Modifier.fillMaxSize()) {
+                        listSlot(false)
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(1.dp)
+                                .background(shellColors.borderL2),
+                        )
+                    }
+                }
             },
         ) {
             if (overlayList && plan.detailsDockable && detailsShown) {

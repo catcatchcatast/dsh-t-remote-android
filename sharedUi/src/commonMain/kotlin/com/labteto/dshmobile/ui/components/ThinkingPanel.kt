@@ -43,30 +43,45 @@ fun ThinkingPanel(
 ) {
     if (text.isBlank() && !streaming) return
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val haptics = rememberDsHaptics()
     Column(
         Modifier
             .fillMaxWidth()
             .clip(DsShapes.block)
             .background(colors.bgLayer1)
-            .border(1.dp, colors.borderL2, DsShapes.block),
+            .border(1.dp, if (streaming) colors.accentBorder else colors.borderL2, DsShapes.block)
+            .prtsTopCatchlight(isDark)
+            .prtsCornerTriangle(if (streaming) colors.accent else colors.borderL3, size = 5.dp),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 40.dp)
+                .heightIn(min = 38.dp)
                 .clickable(role = Role.Button) {
                     haptics.tap()
                     onToggle()
                 }
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Icon(FeatherIcons.Layers, null, Modifier.size(15.dp), tint = colors.labelTertiary)
+            Icon(
+                FeatherIcons.ChevronRight,
+                null,
+                Modifier
+                    .size(13.dp)
+                    .graphicsLayer { rotationZ = if (expanded) 90f else 0f },
+                tint = colors.labelTertiary,
+            )
+            if (streaming) {
+                StateDot(StateDotState.Running, size = 6.dp)
+            } else {
+                PrtsInvertedTag("THINK")
+            }
             Text(
                 stringResource(if (streaming) Res.string.chat_thinking else Res.string.chat_thought_process),
-                style = DsType.body15,
+                style = DsType.small13,
                 color = colors.labelSecondary,
                 maxLines = if (preview == null) Int.MAX_VALUE else 1,
                 modifier = if (preview == null) Modifier.weight(1f) else Modifier,
@@ -74,22 +89,16 @@ fun ThinkingPanel(
             if (preview != null) {
                 Text(
                     preview,
-                    style = DsType.small13,
+                    style = DsType.caption11,
                     color = colors.labelTertiary,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (streaming) StateDot(StateDotState.Running, size = 6.dp)
-            Icon(
-                FeatherIcons.ChevronRight,
-                null,
-                Modifier
-                    .size(14.dp)
-                    .graphicsLayer { rotationZ = if (expanded) 90f else 0f },
-                tint = colors.labelTertiary,
-            )
+        }
+        if (streaming) {
+            PrtsLaserProgressBar()
         }
         if (expanded) {
             Box(
@@ -97,9 +106,8 @@ fun ThinkingPanel(
                     .fillMaxWidth()
                     .heightIn(max = 240.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                // Selectable text rather than full-size reply markdown: this is reasoning, not the answer.
                 if (content != null) content() else androidx.compose.foundation.text.selection.SelectionContainer {
                     Text(text.trimEnd(), style = DsType.small13, color = colors.labelTertiary, softWrap = true)
                 }

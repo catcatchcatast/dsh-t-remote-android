@@ -142,6 +142,13 @@ fun DsSegmented(
                         size = Size(thumbWidth.value, placed.height),
                         cornerRadius = CornerRadius(DsShapes.SegmentRadius.toPx()),
                     )
+                    // Signature PRTS bottom accent glow strip on the active glider.
+                    val barH = 1.5.dp.toPx()
+                    drawRect(
+                        color = colors.accent,
+                        topLeft = Offset(thumbX.value, placed.top + placed.height - barH),
+                        size = Size(thumbWidth.value, barH),
+                    )
                 },
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {

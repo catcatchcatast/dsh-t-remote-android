@@ -93,6 +93,8 @@ data class DsColors(
     val syntaxFunction: Color = Ds.SyntaxFunction,
     val syntaxPunctuation: Color = Ds.SyntaxPunctuation,
     val syntaxLink: Color = Ds.SyntaxLink,
+    /** Live host online diamond color: electric cyan in Terminal Dark, cool lab-teal in Rhine Archive Light. */
+    val onlineStatus: Color = success,
 )
 
 object DsThemeTokens {
@@ -132,6 +134,7 @@ object DsThemeTokens {
         syntaxComment = DsLight.syntaxComment, syntaxKeyword = DsLight.syntaxKeyword,
         syntaxParameter = DsLight.syntaxParameter, syntaxFunction = DsLight.syntaxFunction,
         syntaxPunctuation = DsLight.syntaxPunctuation, syntaxLink = DsLight.syntaxLink,
+        onlineStatus = DsLight.onlineStatus,
     )
 
     val dark = DsColors(
@@ -170,6 +173,7 @@ object DsThemeTokens {
         syntaxComment = DsDark.syntaxComment, syntaxKeyword = DsDark.syntaxKeyword,
         syntaxParameter = DsDark.syntaxParameter, syntaxFunction = DsDark.syntaxFunction,
         syntaxPunctuation = DsDark.syntaxPunctuation, syntaxLink = DsDark.syntaxLink,
+        onlineStatus = DsDark.onlineStatus,
     )
 }
 
@@ -220,6 +224,9 @@ private fun DsColors.amoled(): DsColors = copy(
 /** The full palette as a CompositionLocal. */
 val LocalDsColors = staticCompositionLocalOf { DsThemeTokens.light }
 
+/** Whether the resolved theme is currently dark (PRTS Terminal) vs light (Rhine Archive). */
+val LocalDsDark = staticCompositionLocalOf { true }
+
 /** The active appearance configuration, for screens that show what is selected. */
 val LocalThemeCustomization = staticCompositionLocalOf { ThemeCustomization.Default }
 
@@ -233,9 +240,15 @@ object DsTheme {
     val colors: DsColors
         @Composable get() = LocalDsColors.current
 
+    val isDark: Boolean
+        @Composable get() = LocalDsDark.current
+
     val appearance: ThemeCustomization
         @Composable get() = LocalThemeCustomization.current
 }
+
+/** True for high-density 36dp drawer rows; false for 41dp comfort rows. */
+val LocalDrawerCompactDensity = staticCompositionLocalOf { true }
 
 private fun materialLightScheme(c: DsColors) = lightColorScheme(
     primary = c.accent,
@@ -342,6 +355,7 @@ fun DshTheme(
     val scaledDensity = Density(density = density.density, fontScale = density.fontScale * customization.fontSize.scale)
     CompositionLocalProvider(
         LocalDsColors provides ds,
+        LocalDsDark provides dark,
         LocalThemeCustomization provides customization,
         LocalHapticsEnabled provides customization.haptics,
         LocalHapticStrength provides customization.hapticStrength,

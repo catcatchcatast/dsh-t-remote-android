@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -26,14 +27,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.labteto.dshmobile.data.SessionRow
 import com.labteto.dshmobile.data.SessionStore
 import com.labteto.dshmobile.data.archiveStopDialogFor
@@ -58,8 +67,12 @@ import com.labteto.dshmobile.shared.resources.ink_chat_streaming
 import com.labteto.dshmobile.ui.components.DsIcons
 import com.labteto.dshmobile.ui.components.HoldAction
 import com.labteto.dshmobile.ui.components.HoldMenu
+import com.labteto.dshmobile.ui.components.PrtsWarnTag
+import com.labteto.dshmobile.ui.components.StateDot
+import com.labteto.dshmobile.ui.components.StateDotState
 import com.labteto.dshmobile.ui.components.clickable
 import com.labteto.dshmobile.ui.components.clickableWithHold
+import com.labteto.dshmobile.ui.components.prtsCornerTriangle
 import com.labteto.dshmobile.ui.components.relativeTime
 import com.labteto.dshmobile.ui.components.rememberCopier
 import com.labteto.dshmobile.ui.theme.DsAnimations
@@ -67,6 +80,7 @@ import com.labteto.dshmobile.ui.theme.DsShapes
 import com.labteto.dshmobile.ui.theme.DsSpacing
 import com.labteto.dshmobile.ui.theme.DsTheme
 import com.labteto.dshmobile.ui.theme.DsType
+import com.labteto.dshmobile.ui.theme.LocalDrawerCompactDensity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
@@ -120,12 +134,16 @@ internal fun SessionRowItem(
     onToggleChildren: () -> Unit = {},
     /** Whether the session is pinned; null when the harness has no pinning to offer. */
     pinned: Boolean? = null,
-    /** Workspace name shown on the second line in flat/recent views (matching Desktop flat-recent). */
+    /** Workspace name shown in flat/recent views (matching Desktop flat-recent). */
     workspaceLabel: String? = null,
     /** Live host connection dot shown beside workspace name in flat/recent views. */
     hostStatusState: com.labteto.dshmobile.core.wire.PeerConnectionState? = null,
+    /** True when rendered under a workspace header in By-Project tree mode (draws vertical guide rail + branch tick). */
+    inProjectTree: Boolean = false,
 ) {
     val colors = DsTheme.colors
+    val compactDensity = LocalDrawerCompactDensity.current
+    val rowHeight = if (compactDensity) 36.dp else 41.dp
     var menuOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var archiveConfirmOpen by remember { mutableStateOf(false) }
@@ -140,16 +158,14 @@ internal fun SessionRowItem(
         animationSpec = DsAnimations.chevron,
         label = "sessionChevron",
     )
-    val status = statusLine(session)
 
     Box {
         Row(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(start = (depth * 18).dp)
+                .padding(horizontal = 6.dp)
+                .padding(start = (depth * 14).dp)
                 .arrival(index)
-                // Raised, dimmed or following the finger: see reorderPresentation. Before the clip and
-                // fill so the whole drawn row moves, not just its contents.
                 .then(
                     if (reorder != null) {
                         Modifier.reorderPresentation(reorder, if (drag != null) session.sessionId else null, blockKey)
@@ -165,27 +181,57 @@ internal fun SessionRowItem(
                         else -> Color.Transparent
                     },
                 )
-                .then(if (held) Modifier.border(1.dp, colors.borderL3, DsShapes.row) else Modifier),
+                .then(
+                    when {
+                        held -> Modifier.border(1.dp, colors.borderL3, DsShapes.row)
+                        isCurrent -> Modifier.border(1.dp, colors.accentBorder, DsShapes.row)
+                        else -> Modifier
+                    },
+                )
+                .drawBehind {
+                    // Tree guide rail + branch tick in By-Project mode
+                    if (inProjectTree) {
+                        val railX = 14.dp.toPx()
+                        val tickEndX = 20.dp.toPx()
+                        val midY = size.height / 2f
+                        drawLine(
+                            color = colors.borderL1,
+                            start = Offset(railX, 0f),
+                            end = Offset(railX, size.height),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                        drawLine(
+                            color = colors.borderL2,
+                            start = Offset(railX, midY),
+                            end = Offset(tickEndX, midY),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                    }
+                    // Glowing 2dp left accent bar on selected row
+                    if (isCurrent) {
+                        val barW = 2.dp.toPx()
+                        drawRect(
+                            color = colors.accent,
+                            topLeft = Offset(0f, 3.dp.toPx()),
+                            size = Size(barW, (size.height - 6.dp.toPx()).coerceAtLeast(0f)),
+                        )
+                    }
+                }
+                .then(if (isCurrent) Modifier.prtsCornerTriangle(colors.accent, size = 6.dp) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
+                    .height(rowHeight)
                     .then(
                         if (held) {
-                            // Lifted from its menu and waiting to be moved: a tap lets it go and a drag moves
-                            // it, however long the finger rests first. No hold handler here, or a finger that
-                            // pauses past the hold time would be taken by it and the drag never start. (The
-                            // row was lifted by its menu, so the drag has nothing left to lift: `{}`.) The drag
-                            // comes after the tap handler so that a drag is taken before the tap sees it.
                             Modifier
                                 .clickable(role = Role.Button) { reorder.onGestureEnd() }
                                 .reorderHandle(reorder) {}
                         } else {
                             Modifier.clickableWithHold(
                                 holdLabel = stringResource(Res.string.hold_session_actions),
-                                // The hold gesture's own haptic fires inside clickableWithHold; adding another
-                                // here would buzz twice for one press.
                                 onHold = { menuOpen = true },
                                 role = Role.Button,
                                 onClick = onOpen,
@@ -200,70 +246,62 @@ internal fun SessionRowItem(
                             }
                         }
                     }
-                    .padding(horizontal = DsSpacing.small, vertical = 10.dp),
+                    .padding(
+                        start = if (inProjectTree) 24.dp else 10.dp,
+                        end = 8.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                SessionRowLead(session, if (depth > 0) 26.dp else 32.dp, archived)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = displaySessionTitle(session),
-                            style = DsType.rowTitle,
-                            color = colors.labelPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                when {
+                    session.running -> StateDot(StateDotState.Running, size = 6.dp)
+                    session.pendingInteraction != null -> StateDot(StateDotState.Warning, size = 6.dp)
+                    !inProjectTree -> {
+                        Box(
+                            Modifier
+                                .size(5.dp)
+                                .rotate(45f)
+                                .background(
+                                    if (isCurrent) colors.accent else colors.labelDimmed,
+                                    RectangleShape,
+                                ),
                         )
-                        Text(
-                            relativeTime(session.updatedAt),
-                            style = DsType.caption11,
-                            color = colors.labelTertiary,
-                            maxLines = 1,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = status,
-                            style = DsType.small13,
-                            color = if (session.pendingInteraction != null) colors.warnLabel else colors.labelTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (!workspaceLabel.isNullOrBlank() && !status.contains(workspaceLabel, ignoreCase = true)) {
-                            Text(
-                                text = "·",
-                                style = DsType.small13,
-                                color = colors.labelTertiary,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = workspaceLabel,
-                                style = DsType.small13,
-                                color = colors.labelTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        }
-                        if (hostStatusState != null) {
-                            HostStatusDot(state = hostStatusState, size = 6.dp)
-                        }
                     }
                 }
+                Text(
+                    text = displaySessionTitle(session),
+                    style = DsType.small13.copy(
+                        fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
+                    ),
+                    color = if (isCurrent) colors.labelPrimary else colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (session.pendingInteraction != null) {
+                    PrtsWarnTag("待确认")
+                }
+                if (!inProjectTree && !workspaceLabel.isNullOrBlank()) {
+                    Text(
+                        text = workspaceLabel,
+                        style = DsType.caption11,
+                        color = colors.labelTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 74.dp),
+                    )
+                }
+                Text(
+                    text = relativeTime(session.updatedAt),
+                    style = DsType.caption11.copy(fontFamily = FontFamily.Monospace),
+                    color = colors.labelTertiary,
+                    maxLines = 1,
+                )
                 if (childCount > 0) {
                     Box(
                         Modifier
-                            .size(DsSpacing.touchTarget)
-                            .clip(CircleShape)
+                            .size(24.dp)
+                            .clip(DsShapes.chip)
                             .clickable(role = Role.Button, onClick = onToggleChildren),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -272,7 +310,7 @@ internal fun SessionRowItem(
                             contentDescription = stringResource(Res.string.chatlist_subagents),
                             tint = colors.labelTertiary,
                             modifier = Modifier
-                                .size(18.dp)
+                                .size(15.dp)
                                 .graphicsLayer { rotationZ = chevronRotation },
                         )
                     }

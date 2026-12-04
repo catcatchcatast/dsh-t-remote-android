@@ -1,6 +1,9 @@
 package com.labteto.dshmobile.ui.screens.main
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
@@ -8,17 +11,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import com.labteto.dshmobile.data.SessionRow
 import com.labteto.dshmobile.shared.resources.Res
 import com.labteto.dshmobile.shared.resources.chatlist_sessions_collapse
 import com.labteto.dshmobile.shared.resources.chatlist_sessions_more
-import com.labteto.dshmobile.shared.resources.chatlist_sessions_reorder_hint
-import com.labteto.dshmobile.ui.components.DsButton
-import com.labteto.dshmobile.ui.components.DsButtonVariant
+import com.labteto.dshmobile.ui.components.clickable
 import com.labteto.dshmobile.ui.components.localizedCount
-import com.labteto.dshmobile.ui.theme.DsSpacing
+import com.labteto.dshmobile.ui.theme.DsShapes
 import com.labteto.dshmobile.ui.theme.DsTheme
 import com.labteto.dshmobile.ui.theme.DsType
 import org.jetbrains.compose.resources.stringResource
@@ -70,30 +77,56 @@ fun LazyListScope.workspaceSessionItems(
     window.rows.forEach { renderRoot(it) }
     if (window.remaining > 0 || window.canCollapse) {
         item(key = workspaceControlsKey(key)) {
-            Column {
+            val colors = DsTheme.colors
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+                    .drawBehind {
+                        val railX = 14.dp.toPx()
+                        drawLine(
+                            color = colors.borderL1,
+                            start = Offset(railX, 0f),
+                            end = Offset(railX, size.height * 0.5f),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                    },
+            ) {
                 if (window.remaining > 0) {
-                    DsButton(
-                        text = stringResource(Res.string.chatlist_sessions_more, localizedCount(window.remaining)),
-                        onClick = onMore,
-                        variant = DsButtonVariant.Ghost,
-                        enabled = controlsEnabled,
-                        modifier = Modifier.testTag("workspace-more-$key"),
-                    )
-                    Text(
-                        stringResource(Res.string.chatlist_sessions_reorder_hint),
-                        style = DsType.caption11,
-                        color = DsTheme.colors.labelCaption,
-                        modifier = Modifier.padding(horizontal = DsSpacing.small),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(30.dp)
+                            .clip(DsShapes.row)
+                            .clickable(role = Role.Button, enabled = controlsEnabled, onClick = onMore)
+                            .testTag("workspace-more-$key")
+                            .padding(start = 24.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.chatlist_sessions_more, localizedCount(window.remaining)),
+                            style = DsType.caption11,
+                            color = colors.accent,
+                        )
+                    }
                 }
                 if (window.canCollapse) {
-                    DsButton(
-                        text = stringResource(Res.string.chatlist_sessions_collapse),
-                        onClick = onCollapse,
-                        variant = DsButtonVariant.Ghost,
-                        enabled = controlsEnabled,
-                        modifier = Modifier.testTag("workspace-collapse-$key"),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(30.dp)
+                            .clip(DsShapes.row)
+                            .clickable(role = Role.Button, enabled = controlsEnabled, onClick = onCollapse)
+                            .testTag("workspace-collapse-$key")
+                            .padding(start = 24.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.chatlist_sessions_collapse),
+                            style = DsType.caption11,
+                            color = colors.labelTertiary,
+                        )
+                    }
                 }
             }
         }

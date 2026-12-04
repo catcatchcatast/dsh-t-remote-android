@@ -46,6 +46,7 @@ import com.labteto.dshmobile.ui.LocalSessionStore
 import com.labteto.dshmobile.ui.adaptive.TabletopSplit
 import com.labteto.dshmobile.ui.adaptive.readingGutter
 import com.labteto.dshmobile.ui.adaptive.tabletopRegions
+import com.labteto.dshmobile.ui.components.AmbientOrbBackdrop
 import com.labteto.dshmobile.ui.components.AnimatedPresence
 import com.labteto.dshmobile.ui.components.DsToastHost
 import com.labteto.dshmobile.ui.theme.DsAnimations
@@ -183,10 +184,12 @@ fun ChatContent(
             .then(surfaceModifier),
         color = colors.bgBase,
     ) {
-        // The activity draws edge to edge, so every top-level surface has to consume the insets
-        // itself or the chrome ends up underneath the status bar. safeDrawing covers the status
-        // bar, the gesture area and the keyboard in one modifier.
-        Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+            AmbientOrbBackdrop(Modifier.fillMaxSize())
+            // The activity draws edge to edge, so every top-level surface has to consume the insets
+            // itself or the chrome ends up underneath the status bar. safeDrawing covers the status
+            // bar, the gesture area and the keyboard in one modifier.
+            Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             topBar(chatTabsVisible(tabsFold.collapsed, tab, tabsLocked))
 
             notices()
@@ -473,6 +476,7 @@ fun ChatContent(
         }
         overlay()
         DsToastHost(toast, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 

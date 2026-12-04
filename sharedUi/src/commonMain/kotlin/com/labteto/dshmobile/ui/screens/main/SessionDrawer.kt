@@ -68,11 +68,14 @@ import com.labteto.dshmobile.shared.resources.ink_chat_sessions
 import com.labteto.dshmobile.shared.resources.questions_answer_refused
 import com.labteto.dshmobile.shared.resources.questions_answer_unsent
 import com.labteto.dshmobile.ui.LocalSessionStore
+import com.labteto.dshmobile.ui.components.AmbientOrbBackdrop
 import com.labteto.dshmobile.ui.components.DsIconButton
 import com.labteto.dshmobile.ui.components.DsToastHost
 import com.labteto.dshmobile.ui.components.FeatherIcons
 import com.labteto.dshmobile.ui.components.PlatformBackHandler
+import com.labteto.dshmobile.ui.components.PrtsStripeBand
 import com.labteto.dshmobile.ui.components.PullToRefreshIndicator
+import com.labteto.dshmobile.ui.components.prtsHalftone
 import com.labteto.dshmobile.ui.components.rememberDsHaptics
 import com.labteto.dshmobile.ui.components.rememberDsToast
 import com.labteto.dshmobile.ui.components.rememberPullToRefresh
@@ -206,8 +209,11 @@ fun SessionDrawer(
     pinControl: (@Composable () -> Unit)? = null,
     hostBadges: Map<String, com.labteto.dshmobile.core.wire.HostBadgeInfo> = emptyMap(),
     peerHomes: Map<String, String> = emptyMap(),
+    onOpenHosts: (() -> Unit)? = null,
+    onOpenQrScan: (() -> Unit)? = null,
 ) {
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val haptics = rememberDsHaptics()
     val store = LocalSessionStore.current
     val automationAvailable by store.automationAvailable.collectAsStateWithLifecycle()
@@ -242,11 +248,23 @@ fun SessionDrawer(
     var query by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(DrawerFilter.All) }
+    var selectedHostId by remember { mutableStateOf<String?>(null) }
+    val orderedHosts = remember(hostBadges) { orderedHostBadges(hostBadges) }
+    val hostTabs = remember(orderedHosts) {
+        buildList {
+            add(null to "全部")
+            orderedHosts.forEach { badge -> add(badge.hostId to badge.label) }
+        }
+    }
+    val onlineHostCount = remember(hostBadges) {
+        if (hostBadges.isEmpty()) null else hostBadges.values.count { it.state == com.labteto.dshmobile.core.wire.PeerConnectionState.CONNECTED }
+    }
+    val totalHostCount = if (hostBadges.isEmpty()) null else hostBadges.size
     // Persisted, not remembered: the order you read your sessions in is a preference.
-    val sessionSort by prefs.sessionSort.collectAsStateWithLifecycle(initialValue = SORT_MANUAL)
+    val sessionSort by prefs.sessionSort.collectAsStateWithLifecycle(initialValue = SORT_PROJECT)
     val sort = normalizeSessionSort(sessionSort)
     val sortByRecency = sort == SORT_UPDATED
-    val byProject = sort == SORT_PROJECT
+    val byProject = !sortByRecency
 
     // Per-host, per-phone state the harness has no place for: the order of sessions that belong to no
     // workspace, and which project headers the reader folded shut.
@@ -637,17 +655,21 @@ fun SessionDrawer(
             )
         }
     }
+    val pickSort: (String) -> Unit = { next -> scope.launch { prefs.setSessionSort(next) } }
     val filterRow: @Composable (holding: Boolean) -> Unit = { holding ->
-        DrawerFilterRow(
+        PrtsDrawerFilterStrip(
+            hostTabs = hostTabs,
+            selectedHostId = selectedHostId,
+            onSelectHost = { selectedHostId = it },
             filter = filter,
             onFilter = { filter = it },
-            allCount = listable.size,
             runningCount = runningCount,
             needsYouCount = needsYouCount,
+            sort = if (sortByRecency) SORT_UPDATED else SORT_PROJECT,
+            onSelectSort = pickSort,
             holding = holding,
             hint = hintNow,
             pressing = reorder.atBoundary,
-            // A row lifted from its menu waits for a drag; this is how it is put down without one.
             onDone = reorder::onGestureEnd,
         )
     }
@@ -705,45 +727,76 @@ fun SessionDrawer(
         PlatformBackHandler(enabled = needsYouExpanded) { needsYouOpen = false }
         // Opening the search puts its field in view.
         LaunchedEffect(searchOpen, shortDrawer) { if (searchOpen && shortDrawer) listState.animateScrollToItem(0) }
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.sidebar)
-                .safeDrawingPadding()
-                .padding(horizontal = DsSpacing.comfortable)
-                // Kept, state and all, but not drawn while the opened card has the drawer.
-                .notPlacedWhen(needsYouExpanded),
-        ) {
-            // ---- Wordmark, harness status, settings ------------------------------------------------
-            // Always pinned. The gear keeps its place at any pane width and text size; the wordmark and the
-            // pill give way to it (DrawerBrandRow).
-            DrawerBrandRow(
-                hostName = hostName,
-                phase = connection.phase,
-                onPill = if (features.settings) ({ hapticsTap(); onOpenSettings() }) else null,
-                onSettings = if (features.settings) onOpenSettings else null,
-                pinControl = pinControl,
-                // A drawer on its side has no height to spare: the gear is the row.
-                modifier = Modifier.padding(top = if (shortDrawer) 0.dp else DsSpacing.small),
-            )
-
-            // ---- Title, quick filters, the one session that needs a person, search --------------------
-            // In a tall drawer they sit here; in a short one they are the list's first items (below).
-            if (!shortDrawer) {
-                titleRow()
-                filterRow(reorder.active)
-                AnimatedVisibility(visible = needsYouSession != null && query.isBlank()) {
-                    val session = needsYouSession
-                    if (session != null) {
-                        Column(Modifier.padding(top = DsSpacing.small)) { needsYouCard(session, false) }
+        Box(Modifier.fillMaxSize()) {
+            AmbientOrbBackdrop(Modifier.fillMaxSize())
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.sidebar.copy(alpha = if (isDark) 0.88f else 0.90f))
+                    .safeDrawingPadding()
+                    // Kept, state and all, but not drawn while the opened card has the drawer.
+                    .notPlacedWhen(needsYouExpanded),
+            ) {
+                // ---- Frosted PRTS / Rhine Top Chrome + Halftone + Filter Strip + Stripe Band ----
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.sidebar.copy(alpha = if (isDark) 0.92f else 0.94f))
+                        .prtsHalftone(isDark),
+                ) {
+                    DrawerBrandRow(
+                        hostName = hostName,
+                        phase = connection.phase,
+                        onPill = onOpenHosts ?: if (features.settings) ({ hapticsTap(); onOpenSettings() }) else null,
+                        onSettings = if (features.settings) onOpenSettings else null,
+                        pinControl = pinControl,
+                        onlineHostCount = onlineHostCount,
+                        totalHostCount = totalHostCount,
+                        onSearch = {
+                            hapticsTap()
+                            searchOpen = !searchOpen
+                            if (!searchOpen) query = ""
+                        },
+                        searchOpen = searchOpen,
+                        onQrScan = onOpenQrScan,
+                        moreControl = {
+                            MoreMenu(
+                                automationAvailable = automationAvailable != false && onOpenAutomations != null,
+                                onNewSession = { dialogs.newSession = true },
+                                onNewWorkspace = { dialogs.newWorkspace = true },
+                                onWorkspaces = { dialogs.workspaces = true },
+                                onProjects = projects?.onOpen,
+                                onAutomations = onOpenAutomations ?: {},
+                                onRefresh = refresh::start,
+                                onDisconnect = if (features.disconnect) onDisconnect else null,
+                            )
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                    if (!shortDrawer) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
+                        filterRow(reorder.active)
+                        PrtsStripeBand()
+                        if (searchOpen) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                searchField()
+                            }
+                        }
+                    } else {
+                        PrtsStripeBand()
                     }
                 }
-                searchField()
-            }
 
-            Spacer(Modifier.height(if (shortDrawer) 4.dp else DsSpacing.small))
+                if (!shortDrawer) {
+                    AnimatedVisibility(visible = needsYouSession != null && query.isBlank()) {
+                        val session = needsYouSession
+                        if (session != null) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) { needsYouCard(session, false) }
+                        }
+                    }
+                }
 
-            Box(Modifier.weight(1f)) {
+                Box(Modifier.weight(1f)) {
                 LazyColumn(
                     state = listState,
                     // A lifted row is placed by a drag on it; a finger on the list would scroll it out from
@@ -771,7 +824,6 @@ fun SessionDrawer(
                     // gear and the harness) stays pinned above. Their keys are theirs alone, so the reorder code,
                     // which finds a held row by its key, never mistakes one for a session.
                     if (shortDrawer) {
-                        item(key = "drawer-title") { titleRow() }
                         item(key = "drawer-filters") { filterRow(false) }
                         val waiting = needsYouSession
                         if (waiting != null && query.isBlank()) {
@@ -780,11 +832,11 @@ fun SessionDrawer(
                                     waiting,
                                     open = needsYouOpen,
                                     onToggle = { needsYouOpen = !needsYouOpen },
-                                    modifier = Modifier.padding(top = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 )
                             }
                         }
-                        item(key = "drawer-search") { Column { searchField() } }
+                        item(key = "drawer-search") { Column(Modifier.padding(horizontal = 12.dp)) { searchField() } }
                     }
 
                     if (query.isNotBlank()) {
@@ -864,10 +916,15 @@ fun SessionDrawer(
                         return@LazyColumn
                     }
 
-                    fun passes(session: SessionRow): Boolean = when (filter) {
-                        DrawerFilter.Running -> session.running
-                        DrawerFilter.NeedsYou -> session.pendingInteraction != null
-                        else -> true
+                    fun passes(session: SessionRow): Boolean {
+                        val hostMatch = selectedHostId == null ||
+                            com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(session.sessionId) == selectedHostId
+                        if (!hostMatch) return false
+                        return when (filter) {
+                            DrawerFilter.Running -> session.running
+                            DrawerFilter.NeedsYou -> session.pendingInteraction != null
+                            else -> true
+                        }
                     }
 
                     // The order on screen: the blocks end to end (live, while a unit is held), or newest
@@ -927,6 +984,7 @@ fun SessionDrawer(
                                     pinned = pinnedIdSet?.let { session.sessionId in it },
                                     workspaceLabel = otherRowBadge?.label,
                                     hostStatusState = otherRowBadge?.state,
+                                    inProjectTree = byProject && block != null,
                                     childCount = childrenByParent[session.sessionId].orEmpty().size,
                                     childrenExpanded = isExpanded(session.sessionId),
                                     onToggleChildren = { toggleChildren(session.sessionId) },
@@ -1003,8 +1061,10 @@ fun SessionDrawer(
                         // named once. Manual order is the reader's own: the rows are not in date order, and a
                         // heading that opened a group whenever the day changed went "Today", "Nov 26",
                         // "Today" down the list. There the rows carry their own age instead (see [dayGroups]).
-                        val groups = dayGroups(sort, visibleRoots.map { calendar.dayOf(it.updatedAt) })
+                        val groups = dayGroups(SORT_UPDATED, visibleRoots.map { calendar.dayOf(it.updatedAt) })
                         val groupAt = groups.associateBy(DayGroup::firstRow)
+                        val groupOrderByDay = groups.mapIndexed { idx, g -> g.day to idx }.toMap()
+                        val groupCountByDay = visibleRoots.groupingBy { calendar.dayOf(it.updatedAt) }.eachCount()
                         // The Pinned group used to end at the next date heading; without one the rest of the
                         // list needs its own, or it would read as more pinned sessions.
                         if (needsRestHeading(filter == DrawerFilter.All && pinnedRows.isNotEmpty(), groups, visibleRoots.size)) {
@@ -1052,10 +1112,12 @@ fun SessionDrawer(
                         ) { entry ->
                             when (entry) {
                                 is FlatDrawerEntry.DayHeadingEntry -> {
+                                    val gIdx = groupOrderByDay[entry.group.day] ?: 0
                                     DateHeading(
-                                        calendar.label(entry.group.day),
-                                        Modifier
-                                            .padding(top = DsSpacing.small)
+                                        text = calendar.label(entry.group.day),
+                                        count = groupCountByDay[entry.group.day],
+                                        showTopDivider = gIdx > 0,
+                                        modifier = Modifier
                                             .animateItem(fadeInSpec = null, fadeOutSpec = null)
                                             .reorderPresentation(reorder, null, null),
                                     )
@@ -1136,13 +1198,14 @@ fun SessionDrawer(
                 DsToastHost(toast, modifier = Modifier.align(Alignment.TopCenter), belowStatusBar = false)
             }
 
-            // ---- Start a task ---------------------------------------------------------------------
+            // ---- Start a task + 1-tap QR Scan dock ------------------------------------------------
             StartTaskBar(
                 hostName = hostName,
                 onClick = { hapticsTap(); dialogs.newSession = true },
                 compact = shortDrawer,
+                onQrScan = onOpenQrScan,
             )
-            Spacer(Modifier.height(if (shortDrawer) 4.dp else DsSpacing.small))
+        }
         }
 
 

@@ -68,11 +68,13 @@ fun DsCard(
         label = "cardFill",
     )
     val focusBorder = if (interactive) rememberFocusBorder(watched) else null
+    val isDark = DsTheme.isDark
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(DsShapes.block)
             .drawBehind { drawRect(fill) }
+            .prtsTopCatchlight(isDark)
             .border(focusBorder ?: BorderStroke(1.dp, colors.borderL2), DsShapes.block)
             .then(
                 if (onClick != null) {

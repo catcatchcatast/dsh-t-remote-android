@@ -9,14 +9,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.labteto.dshmobile.core.session.*
 import com.labteto.dshmobile.ui.components.FeatherIcons
+import com.labteto.dshmobile.ui.components.PrtsInvertedTag
+import com.labteto.dshmobile.ui.components.PrtsLaserProgressBar
+import com.labteto.dshmobile.ui.components.StateDot
+import com.labteto.dshmobile.ui.components.StateDotState
 import com.labteto.dshmobile.ui.components.formatDurationMs
 import com.labteto.dshmobile.ui.components.localizedCount
+import com.labteto.dshmobile.ui.components.prtsCornerTriangle
+import com.labteto.dshmobile.ui.components.prtsTopCatchlight
 import com.labteto.dshmobile.ui.theme.DsShapes
 import com.labteto.dshmobile.ui.theme.DsTheme
 import com.labteto.dshmobile.ui.theme.DsType
@@ -219,37 +229,90 @@ internal fun ToolsRowContent(row: TranscriptRow.Tools, context: ChatNodeContext)
 internal fun ToolGroupRow(calls: List<ToolCallNode>, context: ChatNodeContext) {
     var expanded by remember(calls.first().callId) { mutableStateOf(false) }
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val results = context.nodes.filterIsInstance<ToolResultNode>().associateBy { it.callId }
-    // A call the turn's stop cut short, or a question the reader closed, is not a failure.
     val failed = calls.count { callFailed(it, results[it.callId]) }
     val running = context.running && calls.any { it.callId !in results }
     val starts = calls.mapNotNull { context.eventTimes[it.seq] }
     val ends = calls.mapNotNull { results[it.callId]?.let { r -> context.eventTimes[r.seq] } }
     val elapsed = if (starts.isNotEmpty() && ends.isNotEmpty()) (ends.max() - starts.min()).coerceAtLeast(0) else null
-    Column(Modifier.fillMaxWidth().clip(DsShapes.block).background(colors.bgLayer1)
-        .border(1.dp, colors.borderL2, DsShapes.block)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(FeatherIcons.Tool, null, Modifier.size(14.dp), tint = colors.labelTertiary)
-            Text(stringResource(Res.string.chat_tool_group_count, localizedCount(calls.size)), style = DsType.small13, color = colors.labelSecondary)
-            if (failed > 0) Text(stringResource(Res.string.chat_tool_group_failed, localizedCount(failed)), style = DsType.caption11, color = colors.error)
-            // Standard and up say which step a running group is on. One line, ellipsized: the
-            // detail is derived from the newest unsettled call only, never from the whole group.
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(DsShapes.block)
+            .background(colors.bgLayer1)
+            .border(1.dp, if (running) colors.accentBorder else colors.borderL2, DsShapes.block)
+            .prtsTopCatchlight(isDark)
+            .prtsCornerTriangle(if (running) colors.accent else colors.borderL3, size = 5.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 38.dp)
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                FeatherIcons.ChevronRight,
+                null,
+                Modifier.size(13.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f },
+                tint = colors.labelTertiary,
+            )
+            if (running) {
+                StateDot(StateDotState.Running, size = 6.dp)
+            } else {
+                PrtsInvertedTag("TOOLS")
+            }
+            Text(
+                stringResource(Res.string.chat_tool_group_count, localizedCount(calls.size)),
+                style = DsType.small13,
+                color = colors.labelSecondary,
+            )
+            if (failed > 0) {
+                Text(
+                    stringResource(Res.string.chat_tool_group_failed, localizedCount(failed)),
+                    style = DsType.caption11,
+                    color = colors.error,
+                )
+            }
             val detail = if (running && context.presentation.policy.liveProcessDetail) {
                 liveGroupDetail(calls, results.keys, context.cwd)
             } else null
             if (detail != null) {
-                // "PowerShell · npm test": a command or a path, kept left to right in any language.
-                Text(technicalDisplay(detail), Modifier.weight(1f), style = DsType.caption11, color = colors.labelTertiary,
-                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            } else Spacer(Modifier.weight(1f))
-            Text(if (running) stringResource(Res.string.jobs_running) else elapsed?.let(::formatDurationMs).orEmpty(),
-                style = DsType.caption11, color = if (running) colors.accent else colors.labelCaption)
-            Icon(FeatherIcons.ChevronRight, null, Modifier.size(14.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f }, tint = colors.labelTertiary)
+                Text(
+                    technicalDisplay(detail),
+                    Modifier.weight(1f),
+                    style = DsType.caption11.copy(fontFamily = FontFamily.Monospace),
+                    color = colors.labelTertiary,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Text(
+                if (running) stringResource(Res.string.jobs_running) else elapsed?.let(::formatDurationMs).orEmpty(),
+                style = DsType.caption11.copy(fontFamily = FontFamily.Monospace),
+                color = if (running) colors.accent else colors.labelCaption,
+            )
         }
-        if (expanded) Column(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
-            calls.forEach { call -> key(call.callId) { ToolCallRow(call, context, compact = true) } }
+        if (running) {
+            PrtsLaserProgressBar()
+        }
+        if (expanded) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        drawLine(colors.borderL1, Offset(14.dp.toPx(), 0f), Offset(14.dp.toPx(), size.height), strokeWidth = 1.dp.toPx())
+                    }
+                    .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                calls.forEach { call -> key(call.callId) { ToolCallRow(call, context, compact = true) } }
+            }
         }
     }
 }
@@ -282,12 +345,32 @@ fun ContextGroupRow(nodes: List<ChatNode>, context: ChatNodeContext) {
 internal fun ProcessRow(row: TranscriptRow.Process, context: ChatNodeContext) {
     var expanded by remember(row.seq) { mutableStateOf(false) }
     val colors = DsTheme.colors
-    Column(Modifier.fillMaxWidth().clip(DsShapes.block).background(colors.bgLayer1)
-        .border(1.dp, colors.borderL2, DsShapes.block)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(FeatherIcons.Activity, null, Modifier.size(14.dp), tint = colors.labelTertiary)
+    val isDark = DsTheme.isDark
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(DsShapes.block)
+            .background(colors.bgLayer1)
+            .border(1.dp, colors.borderL2, DsShapes.block)
+            .prtsTopCatchlight(isDark)
+            .prtsCornerTriangle(colors.accent.copy(alpha = 0.7f), size = 5.dp),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 38.dp)
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                FeatherIcons.ChevronRight,
+                null,
+                Modifier.size(13.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f },
+                tint = colors.labelTertiary,
+            )
+            PrtsInvertedTag("TRACE")
             Text(
                 stringResource(Res.string.chat_process_title) + " · " +
                     pluralStringResource(Res.plurals.trajectory_step_count, row.steps, localizedCount(row.steps)),
@@ -296,16 +379,44 @@ internal fun ProcessRow(row: TranscriptRow.Process, context: ChatNodeContext) {
                 maxLines = 1,
             )
             Spacer(Modifier.weight(1f))
-            Icon(FeatherIcons.ChevronRight, null, Modifier.size(14.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f }, tint = colors.labelTertiary)
+            Text(
+                text = row.steps.toString().padStart(2, '0'),
+                style = DsType.caption11.copy(fontFamily = FontFamily.Monospace, fontSize = 10.5.sp),
+                color = colors.labelDimmed,
+            )
         }
-        if (expanded) Column(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            row.rows.forEach { step ->
-                key(step.seq) {
-                    when (step) {
-                        is TranscriptRow.Message -> ChatNodeItem(node = step.node, context = context)
-                        is TranscriptRow.Tools -> ToolsRowContent(step, context)
-                        is TranscriptRow.Context -> ContextGroupRow(nodes = step.nodes, context = context)
-                        is TranscriptRow.Process -> Unit
+        if (expanded) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        drawLine(colors.borderL2, Offset(16.dp.toPx(), 0f), Offset(16.dp.toPx(), size.height), strokeWidth = 1.dp.toPx())
+                    }
+                    .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                row.rows.forEachIndexed { idx, step ->
+                    key(step.seq) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = (idx + 1).toString().padStart(2, '0'),
+                                style = DsType.caption11.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+                                color = colors.labelDimmed,
+                                modifier = Modifier.padding(top = 10.dp),
+                            )
+                            Box(Modifier.weight(1f)) {
+                                when (step) {
+                                    is TranscriptRow.Message -> ChatNodeItem(node = step.node, context = context)
+                                    is TranscriptRow.Tools -> ToolsRowContent(step, context)
+                                    is TranscriptRow.Context -> ContextGroupRow(nodes = step.nodes, context = context)
+                                    is TranscriptRow.Process -> Unit
+                                }
+                            }
+                        }
                     }
                 }
             }

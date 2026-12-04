@@ -64,6 +64,10 @@ fun ChatListDrawer(
     val projectJob by projectOps.job.collectAsStateWithLifecycle()
     var projectJobShown by remember { mutableStateOf(false) }
     var projectsPageOpen by rememberSaveable { mutableStateOf(false) }
+    var hostsSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var qrScanOpen by rememberSaveable { mutableStateOf(false) }
+    var fullTailnetOpen by rememberSaveable { mutableStateOf(false) }
+    val connection by store.connectionState.collectAsStateWithLifecycle()
     val projectStarters = rememberProjectStarters(
         projectOps,
         open = true,
@@ -90,6 +94,8 @@ fun ChatListDrawer(
         pinControl = pinControl,
         hostBadges = hostBadges,
         peerHomes = peerHomes,
+        onOpenHosts = { hostsSheetOpen = true },
+        onOpenQrScan = { qrScanOpen = true },
         announceMove = { position, size ->
             view.announceForAccessibility(String.format(moveAnnounceFormat, position, size))
         },
@@ -143,6 +149,26 @@ fun ChatListDrawer(
 
     if (projectsPageOpen) {
         com.labteto.dshmobile.ui.screens.runtime.ProjectsPage(projectOps, onClose = { projectsPageOpen = false })
+    }
+
+    com.labteto.dshmobile.tailnet.HostQuickSheet(
+        open = hostsSheetOpen,
+        onDismiss = { hostsSheetOpen = false },
+        onOpenQrScan = { qrScanOpen = true },
+        onOpenFullTailnet = { fullTailnetOpen = true },
+        currentHostName = connection.host?.name ?: connection.host?.host,
+    )
+
+    com.labteto.dshmobile.tailnet.DirectQrScanOverlay(
+        open = qrScanOpen,
+        onDismiss = { qrScanOpen = false },
+        onFallbackManual = { fullTailnetOpen = true },
+    )
+
+    if (fullTailnetOpen) {
+        com.labteto.dshmobile.tailnet.EmbeddedTailnetScreen(
+            onClose = { fullTailnetOpen = false },
+        )
     }
 }
 
@@ -276,9 +302,27 @@ private object JavaTimeDrawerCalendar : DrawerCalendar {
 @Composable
 private fun dayLabel(day: LocalDate): String {
     val today = LocalDate.now()
-    return when (day) {
-        today -> stringResource(R.string.ink_chat_today)
-        today.minusDays(1) -> stringResource(R.string.ink_chat_yesterday)
+    val daysAgo = java.time.temporal.ChronoUnit.DAYS.between(day, today)
+    val configLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales.let {
+        if (it.isEmpty) java.util.Locale.getDefault() else it[0]
+    }
+    val isChinese = configLocale.language.startsWith("zh", ignoreCase = true)
+    if (isChinese) {
+        return when (daysAgo) {
+            0L -> "今天"
+            1L -> "一天前"
+            2L -> "两天前"
+            3L -> "三天前"
+            4L -> "四天前"
+            5L -> "五天前"
+            6L -> "六天前"
+            else -> if (daysAgo > 6L) "${daysAgo}天前" else dayFormatter.format(day)
+        }
+    }
+    return when {
+        daysAgo == 0L -> stringResource(R.string.ink_chat_today)
+        daysAgo == 1L -> "1 day ago"
+        daysAgo in 2L..6L -> "$daysAgo days ago"
         else -> dayFormatter.format(day)
     }
 }
