@@ -140,6 +140,8 @@ internal fun SessionRowItem(
     hostStatusState: com.labteto.dshmobile.core.wire.PeerConnectionState? = null,
     /** True when rendered under a workspace header in By-Project tree mode (draws vertical guide rail + branch tick). */
     inProjectTree: Boolean = false,
+    /** True when the session finished running while away and has not been opened yet. */
+    unreadCompleted: Boolean = false,
 ) {
     val colors = DsTheme.colors
     val compactDensity = LocalDrawerCompactDensity.current
@@ -270,18 +272,38 @@ internal fun SessionRowItem(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 when {
-                    session.running -> StateDot(StateDotState.Running, size = 6.dp)
-                    session.pendingInteraction != null -> StateDot(StateDotState.Warning, size = 6.dp)
+                    session.running -> StateDot(StateDotState.Running, size = 14.dp)
+                    session.pendingInteraction != null -> StateDot(StateDotState.Warning, size = 11.dp)
+                    unreadCompleted -> {
+                        val unreadGreen = if (DsTheme.isDark) Color(0xFF34D399) else Color(0xFF16A34A)
+                        Box(
+                            Modifier.size(14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(unreadGreen),
+                            )
+                        }
+                    }
                     !inProjectTree -> {
                         Box(
                             Modifier
-                                .size(5.dp)
-                                .rotate(45f)
-                                .background(
-                                    if (isCurrent) colors.accent else colors.labelDimmed,
-                                    RectangleShape,
-                                ),
-                        )
+                                .size(14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(5.dp)
+                                    .rotate(45f)
+                                    .background(
+                                        colors.labelDimmed.copy(alpha = 0.65f),
+                                        RectangleShape,
+                                    ),
+                            )
+                        }
                     }
                 }
                 Text(

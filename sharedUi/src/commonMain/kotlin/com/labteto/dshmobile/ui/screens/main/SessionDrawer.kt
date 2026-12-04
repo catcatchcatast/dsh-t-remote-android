@@ -225,6 +225,7 @@ fun SessionDrawer(
     val searchResults by store.searchResults.collectAsStateWithLifecycle()
     val contentSearchAvailable by store.contentSearchAvailable.collectAsStateWithLifecycle()
     val currentSessionId by store.currentSessionId.collectAsStateWithLifecycle()
+    val unreadCompletedIds by store.unreadCompletedSessionIds.collectAsStateWithLifecycle()
     val activeHostId by store.activeHostId.collectAsStateWithLifecycle()
     val hostInfo by store.hostInfo.collectAsStateWithLifecycle()
     val workspaceTitleBySessionId = remember(workspaces) {
@@ -994,6 +995,7 @@ fun SessionDrawer(
                                     workspaceLabel = otherRowBadge?.displayLabel,
                                     hostStatusState = otherRowBadge?.state,
                                     inProjectTree = byProject && block != null,
+                                    unreadCompleted = session.sessionId in unreadCompletedIds,
                                     childCount = 0,
                                     childrenExpanded = false,
                                     onToggleChildren = {},
@@ -1027,6 +1029,7 @@ fun SessionDrawer(
                                 pinned = true,
                                 workspaceLabel = workspaceTitleBySessionId[session.sessionId],
                                 hostStatusState = resolveHostBadge(session.sessionId, hostBadges)?.state,
+                                unreadCompleted = session.sessionId in unreadCompletedIds,
                                 childCount = 0,
                                 childrenExpanded = false,
                                 onToggleChildren = {},
@@ -1155,6 +1158,7 @@ fun SessionDrawer(
                                         pinned = pinnedIdSet?.let { session.sessionId in it },
                                         workspaceLabel = workspaceTitleBySessionId[session.sessionId],
                                         hostStatusState = resolveHostBadge(session.sessionId, hostBadges)?.state,
+                                        unreadCompleted = session.sessionId in unreadCompletedIds,
                                         childCount = 0,
                                         childrenExpanded = false,
                                         onToggleChildren = {},

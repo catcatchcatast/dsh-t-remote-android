@@ -1,6 +1,7 @@
 package com.labteto.dshmobile.ui.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -30,9 +32,12 @@ import com.labteto.dshmobile.ui.theme.DshTheme
 enum class StateDotState { Idle, Running, Done, Warning, Error }
 
 /**
- * PRTS / Rhine angular rotated-diamond status core.
- * [Running] pulses an expanding concentric diamond ring; [Done] uses [DsColors.onlineStatus]
- * (electric cyan in Terminal Dark, cool lab-teal in Rhine Archive Light).
+ * PRTS / Rhine status indicator.
+ * - [Running]: clear rotating sweep arc around a breathing diamond core so live sessions stand out
+ *   unmistakably at a glance.
+ * - [Warning]: pulsing amber diamond for pending approval/question.
+ * - [Done]: [DsColors.onlineStatus] (electric cyan in Terminal Dark, cool lab-teal in Rhine Light).
+ * - [Idle]: quiet neutral diamond (never accent/orange).
  */
 @Composable
 fun StateDot(
@@ -47,47 +52,97 @@ fun StateDot(
         StateDotState.Warning -> colors.warn
         StateDotState.Error -> colors.error
     }
-    if (state == StateDotState.Running) {
-        val transition = rememberInfiniteTransition(label = "stateDiamond")
-        val pulse by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "diamondPulse",
-        )
-        Canvas(modifier = Modifier.size(size)) {
-            val coreSide = this.size.minDimension * 0.56f
-            val ringScale = 0.72f + pulse * 0.95f
-            val ringAlpha = (1f - pulse).coerceIn(0f, 1f) * 0.88f
-            drawHalo(color, alpha = 0.20f)
-            rotate(45f) {
-                val ringSide = coreSide * ringScale
-                drawRect(
-                    color = color.copy(alpha = ringAlpha),
-                    topLeft = Offset((this.size.width - ringSide) / 2f, (this.size.height - ringSide) / 2f),
-                    size = Size(ringSide, ringSide),
-                    style = Stroke(width = 1.dp.toPx()),
+    when (state) {
+        StateDotState.Running -> {
+            val transition = rememberInfiniteTransition(label = "stateRunning")
+            val sweepAngle by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1050, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "runningSweep",
+            )
+            val pulse by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "runningCorePulse",
+            )
+            Canvas(modifier = Modifier.size(size)) {
+                val dim = this.size.minDimension
+                val strokePx = (dim * 0.14f).coerceIn(1.3.dp.toPx(), 2.2.dp.toPx())
+                val inset = strokePx / 2f + 0.5.dp.toPx()
+                val arcSize = Size(dim - inset * 2f, dim - inset * 2f)
+                // Soft background track ring
+                drawArc(
+                    color = color.copy(alpha = 0.22f),
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx),
                 )
-                drawRect(
-                    color = colors.accentHover,
-                    topLeft = Offset((this.size.width - coreSide) / 2f, (this.size.height - coreSide) / 2f),
-                    size = Size(coreSide, coreSide),
+                // High-contrast rotating sweep arc
+                drawArc(
+                    color = color,
+                    startAngle = sweepAngle,
+                    sweepAngle = 210f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
                 )
+                // Breathing diamond core in the center
+                val coreSide = dim * (0.30f + pulse * 0.12f)
+                rotate(45f) {
+                    drawRect(
+                        color = colors.accentHover.copy(alpha = 0.72f + pulse * 0.28f),
+                        topLeft = Offset((this.size.width - coreSide) / 2f, (this.size.height - coreSide) / 2f),
+                        size = Size(coreSide, coreSide),
+                    )
+                }
             }
         }
-    } else {
-        Canvas(modifier = Modifier.size(size)) {
-            val coreSide = this.size.minDimension * 0.60f
-            drawHalo(color, alpha = if (state == StateDotState.Idle) 0.08f else 0.18f)
-            rotate(45f) {
-                drawRect(
-                    color = color,
-                    topLeft = Offset((this.size.width - coreSide) / 2f, (this.size.height - coreSide) / 2f),
-                    size = Size(coreSide, coreSide),
-                )
+        StateDotState.Warning -> {
+            val transition = rememberInfiniteTransition(label = "stateWarn")
+            val pulse by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "warnPulse",
+            )
+            Canvas(modifier = Modifier.size(size)) {
+                val coreSide = this.size.minDimension * (0.48f + pulse * 0.12f)
+                drawHalo(color, alpha = 0.18f + pulse * 0.22f)
+                rotate(45f) {
+                    drawRect(
+                        color = color,
+                        topLeft = Offset((this.size.width - coreSide) / 2f, (this.size.height - coreSide) / 2f),
+                        size = Size(coreSide, coreSide),
+                    )
+                }
+            }
+        }
+        else -> {
+            Canvas(modifier = Modifier.size(size)) {
+                val coreSide = this.size.minDimension * 0.60f
+                drawHalo(color, alpha = if (state == StateDotState.Idle) 0.08f else 0.18f)
+                rotate(45f) {
+                    drawRect(
+                        color = color,
+                        topLeft = Offset((this.size.width - coreSide) / 2f, (this.size.height - coreSide) / 2f),
+                        size = Size(coreSide, coreSide),
+                    )
+                }
             }
         }
     }

@@ -714,6 +714,10 @@ class SessionStore(
     private val _currentSessionId = MutableStateFlow<String?>(null)
     val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
 
+    /** Sessions that finished a run while not currently open and have not been viewed yet. */
+    private val _unreadCompletedSessionIds = MutableStateFlow<Set<String>>(emptySet())
+    val unreadCompletedSessionIds: StateFlow<Set<String>> = _unreadCompletedSessionIds.asStateFlow()
+
     private val _activeHostId = MutableStateFlow<String?>(null)
     val activeHostId: StateFlow<String?> = _activeHostId.asStateFlow()
 
@@ -1823,6 +1827,13 @@ class SessionStore(
         synchronized(lock) {
             val prevRunning = runningBySession[sessionId]
             runningBySession[sessionId] = running
+            if (running) {
+                if (sessionId in _unreadCompletedSessionIds.value) {
+                    _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value - sessionId
+                }
+            } else if (prevRunning == true && sessionId != currentId) {
+                _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value + sessionId
+            }
             var rowChanged = false
             sessionRows[sessionId]?.let {
                 if (it.running != running) {
@@ -2186,7 +2197,15 @@ class SessionStore(
                     listed = extractTitle(item.projections),
                     listedIsCurrent = item.projections?.kind != "cached",
                 )?.also { titleBySession[item.sessionId] = it }
-                runningBySession[item.sessionId] = item.running
+                val wasRunning = runningBySession[item.sessionId] == true
+            runningBySession[item.sessionId] = item.running
+            if (item.running) {
+                if (item.sessionId in _unreadCompletedSessionIds.value) {
+                    _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value - item.sessionId
+                }
+            } else if (wasRunning && item.sessionId != currentId) {
+                _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value + item.sessionId
+            }
                 val built = SessionRow(
                     sessionId = item.sessionId,
                     title = title,
@@ -2283,6 +2302,9 @@ class SessionStore(
             val same = currentId == sessionId
             currentId = sessionId
             _currentSessionId.value = sessionId
+            if (sessionId in _unreadCompletedSessionIds.value) {
+                _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value - sessionId
+            }
             val prevHostId = _activeHostId.value
             val nextHostId = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sessionId)
             if (nextHostId != null) _activeHostId.value = nextHostId
