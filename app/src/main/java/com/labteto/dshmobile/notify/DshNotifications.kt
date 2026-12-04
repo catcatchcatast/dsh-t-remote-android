@@ -13,8 +13,36 @@ import androidx.core.content.ContextCompat
 import com.labteto.dshmobile.MainActivity
 import com.labteto.dshmobile.R
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * Holds a session ID handed to [MainActivity] by tapping a completion/approval notification.
+ * Consumed once in [com.labteto.dshmobile.ui.AppRoot] when the connection is ready.
+ */
+object PendingSessionLink {
+    private val _sessionId = MutableStateFlow<String?>(null)
+    val sessionId: StateFlow<String?> = _sessionId.asStateFlow()
+
+    fun from(intent: Intent?) {
+        if (intent == null) return
+        val fromExtra = intent.getStringExtra(DshNotifications.EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }
+        val fromUri = intent.data
+            ?.takeIf { it.scheme == "dshmobile" && it.pathSegments.size >= 3 && it.pathSegments[1] == "session" }
+            ?.pathSegments?.drop(2)?.joinToString("/")
+            ?.takeIf { it.isNotBlank() }
+        val sid = fromExtra ?: fromUri ?: return
+        intent.removeExtra(DshNotifications.EXTRA_SESSION_ID)
+        _sessionId.value = sid
+    }
+
+    fun clear(consumed: String) {
+        if (_sessionId.value == consumed) _sessionId.value = null
+    }
+}
 
 /**
  * Notification channels + post helpers. Completion events come from the

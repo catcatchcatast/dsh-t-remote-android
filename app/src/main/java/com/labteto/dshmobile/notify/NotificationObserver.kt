@@ -11,8 +11,10 @@ import com.labteto.dshmobile.connection.HostsStore
 import com.labteto.dshmobile.core.notify.CompletionClassifier
 import com.labteto.dshmobile.core.notify.CompletionEvent
 import com.labteto.dshmobile.core.session.SessionEventEnvelope
+import com.labteto.dshmobile.core.wire.PeerMeshIds
 import com.labteto.dshmobile.core.wire.dto.RemoteEventFrame
 import com.labteto.dshmobile.data.SessionStore
+import com.labteto.dshmobile.tailnet.PeerMeshManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -44,6 +46,7 @@ class NotificationObserver @Inject constructor(
     private val connectionManager: ConnectionManager,
     private val notifications: DshNotifications,
     private val hostsStore: HostsStore,
+    private val peerMeshManager: PeerMeshManager,
     @ApplicationContext private val context: Context,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -201,7 +204,11 @@ class NotificationObserver @Inject constructor(
 
         if (isDuplicate(event.dedupKey)) return
 
-        val text = spec.text ?: context.getString(R.string.notif_open)
+        val rawText = spec.text ?: context.getString(R.string.notif_open)
+        val hostLabel = PeerMeshIds.hostIdOf(event.sessionId)
+            ?.takeIf { it != "local" }
+            ?.let { hostId -> peerMeshManager.peerBadges.value[hostId]?.label ?: hostId }
+        val text = if (hostLabel != null) "[$hostLabel] $rawText" else rawText
         val id = notificationId(event.sessionId, spec.channel)
         notifications.postSession(spec.channel, id, spec.title, text, event.sessionId, spec.actionLabel)
     }

@@ -15,6 +15,7 @@ data class PluginOperationState(
     val error: String? = null, val unknown: Boolean = false,
     val subject: String? = null, val registry: String? = null,
     val enabled: Boolean = false, val saveExact: Boolean? = null,
+    val peerHostId: String? = null,
 )
 
 /** App-scoped operation ownership: closing Settings never retries or silently cancels an install. */
@@ -24,11 +25,16 @@ class PluginOperations(
     private val preferences: KeyValueStore? = null,
     private val observe: () -> ((DshApiClient, RpcResult<*>) -> Unit) = { { _, _ -> } },
     private val available: () -> Boolean = { true },
+    private val currentPeerHostId: () -> String? = { null },
 ) {
-    private suspend fun <T> call(host: String?, block: suspend (DshApiClient) -> RpcResult<T>): T {
+    private suspend fun <T> call(host: String?, peerHostId: String? = null, block: suspend (DshApiClient) -> RpcResult<T>): T {
         val client = api(host) ?: error("Disconnected")
         val report = observe()
-        val result = block(client)
+        val result = if (!peerHostId.isNullOrBlank()) {
+            withContext(PeerTargetHost(peerHostId)) { block(client) }
+        } else {
+            block(client)
+        }
         report(client, result)
         return result.featureValue()
     }
@@ -54,7 +60,8 @@ class PluginOperations(
                 subject = row["subject"]?.jsonPrimitive?.contentOrNull,
                 registry = row["registry"]?.jsonPrimitive?.contentOrNull,
                 enabled = row["enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
-                saveExact = row["saveExact"]?.jsonPrimitive?.booleanOrNull)
+                saveExact = row["saveExact"]?.jsonPrimitive?.booleanOrNull,
+                peerHostId = row["peerHostId"]?.jsonPrimitive?.contentOrNull)
         }
         val host = prefs.getString("host") ?: return emptyList()
         val id = prefs.getString("requestId") ?: return emptyList()
@@ -66,6 +73,7 @@ class PluginOperations(
             put("host", state.host); put("requestId", state.requestId)
             put("subject", state.subject); put("registry", state.registry)
             put("enabled", state.enabled); put("saveExact", state.saveExact)
+            if (state.peerHostId != null) put("peerHostId", state.peerHostId)
         }) } }
         preferences?.edit(mapOf("pending" to saved.toString(), "host" to null, "requestId" to null))
     }
@@ -84,14 +92,15 @@ class PluginOperations(
     }
 
     fun install(host: String, spec: String, registry: String?, approvedBuilds: List<String>? = null,
-                enabled: Boolean = false, saveExact: Boolean? = null, replaces: String? = null): Unit = lock.withLock {
+                enabled: Boolean = false, saveExact: Boolean? = null, replaces: String? = null,
+                peerHostId: String? = currentPeerHostId()): Unit = lock.withLock {
         if (busy(host) || !available()) return
         val id = newRpcId()
         _pending.value += PluginOperationState(host, id, busy = true, subject = spec, registry = registry,
-            enabled = enabled, saveExact = saveExact)
+            enabled = enabled, saveExact = saveExact, peerHostId = peerHostId)
         persistPending()
         launchAttempt(host, id) { version ->
-            try { finish(host, id, version, call(host) { it.installOrReplacePlugin(spec, PluginInstallOptions(enabled = enabled, requestId = id, registry = registry, approvedBuilds = approvedBuilds, saveExact = saveExact), replaces) }) }
+            try { finish(host, id, version, call(host, peerHostId) { it.installOrReplacePlugin(spec, PluginInstallOptions(enabled = enabled, requestId = id, registry = registry, approvedBuilds = approvedBuilds, saveExact = saveExact), replaces) }) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { revise(host, id, version) { it.copy(busy = false, unknown = true, error = e.message) } }
         }
@@ -101,10 +110,11 @@ class PluginOperations(
         if (!available()) return
         _pending.value.filter { it.host == host && (requestId == null || it.requestId == requestId) }.forEach { old ->
             val id = old.requestId ?: return@forEach
+            val targetPeer = old.peerHostId
             revise(host, id) { it.copy(busy = true, unknown = false, error = null) }
             launchAttempt(host, id) { version ->
                 try {
-                    val result = call(host) { it.waitForPluginInstall(id) }
+                    val result = call(host, targetPeer) { it.waitForPluginInstall(id) }
                     if (result != null) finish(host, id, version, result)
                     else revise(host, id, version) { it.copy(busy = false, unknown = true, error = null) }
                 } catch (e: CancellationException) { throw e }
@@ -120,9 +130,10 @@ class PluginOperations(
 
     fun cancel(host: String, id: String) {
         if (!available()) return
+        val targetPeer = lock.withLock { _pending.value.firstOrNull { it.host == host && it.requestId == id }?.peerHostId }
         scope.launch {
             try {
-                val result = call(host) { it.cancelPluginInstall(id) }
+                val result = call(host, targetPeer) { it.cancelPluginInstall(id) }
                 // A cancellation receipt is not the install result. Keep waiting for rollback.
                 revise(host, id) { it.copy(phase = result.status) }
             } catch (e: CancellationException) { throw e }

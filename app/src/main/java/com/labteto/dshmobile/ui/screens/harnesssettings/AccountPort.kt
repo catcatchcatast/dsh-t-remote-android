@@ -24,10 +24,15 @@ import java.util.TimeZone
 internal class StoreAccountPort(
     private val store: SessionStore,
     private val host: String,
-    private val base: DshAccountPort = DshAccountPort({ store.apiForHost(host) }, ::accountMetadata),
+    private val peerHostId: String? = null,
+    private val base: DshAccountPort = DshAccountPort(
+        { store.apiForHost(host)?.let { api -> peerHostId?.let { api.forPeer(it) } ?: api } },
+        ::accountMetadata,
+    ),
 ) : AccountPort by base {
     override suspend fun state(): RpcResult<AccountView> {
-        val api = store.apiForHost(host) ?: return base.state()
+        val raw = store.apiForHost(host) ?: return base.state()
+        val api = peerHostId?.let { raw.forPeer(it) } ?: raw
         return store.featureCall(HarnessFeature.ACCOUNT, api) { base.state().withAccountCapability() }
     }
 }

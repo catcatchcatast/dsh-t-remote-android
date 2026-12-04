@@ -527,6 +527,8 @@ sealed class SessionControlFrame {
     data class Baseline(
         @SerialName("type") override val type: String = "baseline",
         @SerialName("value") val value: SessionControlBaseline,
+        /** Optional originating peer hostId stamped by multi-host PeerMesh; null in single-host mode. */
+        @SerialName("hostId") val hostId: String? = null,
     ) : SessionControlFrame()
 
     /** The authoritative pending queue for one session. */

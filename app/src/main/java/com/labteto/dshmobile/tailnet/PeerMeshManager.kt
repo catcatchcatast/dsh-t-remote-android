@@ -14,8 +14,11 @@ import com.labteto.dshmobile.core.wire.RpcTransport
 import com.labteto.dshmobile.core.wire.WsChannelSink
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
@@ -41,6 +44,7 @@ class PeerMeshManager @Inject constructor(
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val peerClientIds = ConcurrentHashMap<String, String>()
     private val activeHostRef = AtomicReference<String?>(null)
+    private val activeMuxRef = AtomicReference<PeerMeshMuxSocket?>(null)
     @Volatile
     private var liveActiveHostProvider: (() -> String?)? = null
 
@@ -52,6 +56,25 @@ class PeerMeshManager @Inject constructor(
 
     private val _peerHomes = MutableStateFlow<Map<String, String>>(emptyMap())
     val peerHomes: StateFlow<Map<String, String>> = _peerHomes.asStateFlow()
+
+    private val _peerConnectedEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val peerConnectedEvents: SharedFlow<String> = _peerConnectedEvents.asSharedFlow()
+
+    private val _peerOfflineEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val peerOfflineEvents: SharedFlow<String> = _peerOfflineEvents.asSharedFlow()
+
+    fun nudgeOfflinePeers() {
+        activeMuxRef.get()?.nudgeOfflinePeers()
+    }
+
+    fun clearAllPeers() {
+        peerClientIds.clear()
+        _peerHomes.value = emptyMap()
+        activeHostRef.set(null)
+        prefs.edit().remove(KEY_PEERS_JSON).remove(KEY_BEARER_TOKEN).apply()
+        _peers.value = emptyList()
+        _peerBadges.value = emptyMap()
+    }
 
     fun isMeshHost(config: HostConfig?): Boolean =
         config != null && config.host.equals(MESH_VIRTUAL_HOST, ignoreCase = true)
@@ -242,7 +265,11 @@ class PeerMeshManager @Inject constructor(
             readTimeoutMs = readTimeoutMs,
             peerClientIds = { HashMap(peerClientIds) },
             peerOnlineCheck = { id -> _peerBadges.value[id]?.state == PeerConnectionState.CONNECTED },
+            peerStateCheck = { id -> _peerBadges.value[id]?.state ?: PeerConnectionState.OFFLINE },
             activeHostProvider = { currentActiveHostId() },
+            onEventResultSent = { hostId, taggedEventId ->
+                activeMuxRef.get()?.clearPendingWaterfall(hostId, taggedEventId)
+            },
         )
     }
 
@@ -251,14 +278,20 @@ class PeerMeshManager @Inject constructor(
         sink: WsChannelSink,
     ): MuxSocket {
         val activePeers = effectivePeers()
-        return PeerMeshMuxSocket(
+        val mux = PeerMeshMuxSocket(
             peers = activePeers,
             client = client,
             sink = sink,
             onPeerStateChange = { hostId, state ->
                 val label = activePeers.firstOrNull { it.id == hostId }?.label ?: humanizeHostId(hostId)
+                val prevState = _peerBadges.value[hostId]?.state
                 _peerBadges.update { cur ->
                     cur + (hostId to HostBadgeInfo(hostId = hostId, label = label, state = state))
+                }
+                if (state == PeerConnectionState.CONNECTED && prevState != PeerConnectionState.CONNECTED) {
+                    _peerConnectedEvents.tryEmit(hostId)
+                } else if (state == PeerConnectionState.OFFLINE && prevState == PeerConnectionState.CONNECTED) {
+                    _peerOfflineEvents.tryEmit(hostId)
                 }
             },
             onPeerClientId = { hostId, cid ->
@@ -269,8 +302,13 @@ class PeerMeshManager @Inject constructor(
                     _peerHomes.update { cur -> cur + (hostId to home) }
                 }
             },
+            onPeerDisconnected = { hostId ->
+                peerClientIds.remove(hostId)
+            },
             activeHostProvider = { currentActiveHostId() },
         )
+        activeMuxRef.set(mux)
+        return mux
     }
 
     private fun effectivePeers(): List<PeerEndpoint> {

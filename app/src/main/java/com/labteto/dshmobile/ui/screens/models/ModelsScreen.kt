@@ -121,14 +121,30 @@ fun ModelsScreen(
     target: suspend () -> ModelsTarget?,
     onClose: () -> Unit,
     onChanged: () -> Unit = {},
+    hostBadges: Map<String, com.labteto.dshmobile.core.wire.HostBadgeInfo> = emptyMap(),
+    activeHostId: String? = null,
+    targetForHost: (suspend (hostId: String?) -> ModelsTarget?)? = null,
 ) {
     val page = rememberPageVisibility(onClose)
     val scope = rememberCoroutineScope()
+    val orderedHosts = remember(hostBadges) {
+        com.labteto.dshmobile.ui.screens.main.orderedHostBadges(hostBadges)
+    }
+    val hostIdsKey = remember(orderedHosts) { orderedHosts.map { it.hostId } }
+    var selectedHostId by remember(hostIdsKey, activeHostId) {
+        mutableStateOf(com.labteto.dshmobile.ui.screens.main.defaultTargetHostId(orderedHosts, activeHostId))
+    }
     var controller by remember { mutableStateOf<ModelsController?>(null) }
     var unreachable by remember { mutableStateOf(false) }
     var hostLabel by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        val resolved = target()
+    LaunchedEffect(selectedHostId, targetForHost != null) {
+        controller = null
+        unreachable = false
+        val resolved = if (targetForHost != null && orderedHosts.size > 1) {
+            targetForHost(selectedHostId)
+        } else {
+            target()
+        }
         if (resolved == null) {
             unreachable = true
         } else {
@@ -171,6 +187,13 @@ fun ModelsScreen(
                 Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(bottom = DsSpacing.xlarge),
                 verticalArrangement = Arrangement.spacedBy(DsSpacing.medium),
             ) {
+                if (targetForHost != null) {
+                    com.labteto.dshmobile.ui.screens.main.HostTargetChipBar(
+                        hosts = orderedHosts,
+                        selectedHostId = selectedHostId,
+                        onSelect = { selectedHostId = it },
+                    )
+                }
                 val c = controller
                 when {
                     unreachable -> Notice(stringResource(R.string.common_offline), warning = true)

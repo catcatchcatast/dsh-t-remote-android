@@ -326,6 +326,10 @@ fun ModelsScreenHost(viewModel: ModelSetupViewModel = hiltViewModel()) {
     val monitor = viewModel.monitor
     val request by monitor.request.collectAsStateWithLifecycle()
     val shown = request ?: return
+    val peerMeshManager = com.labteto.dshmobile.ui.rememberPeerMeshManager()
+    val hostBadges by peerMeshManager.peerBadges.collectAsStateWithLifecycle()
+    val store = com.labteto.dshmobile.ui.LocalSessionStore.current
+    val activeHostId by store.activeHostId.collectAsStateWithLifecycle()
     // Keyed on the request: a new request is a new page with a fresh read.
     androidx.compose.runtime.key(shown) {
         ModelsScreen(
@@ -334,6 +338,18 @@ fun ModelsScreenHost(viewModel: ModelSetupViewModel = hiltViewModel()) {
                     ModelsRequest.Connected -> monitor.connectedTarget()
                     is ModelsRequest.BuiltIn -> monitor.builtInTarget(shown.port)
                 }
+            },
+            hostBadges = if (shown is ModelsRequest.Connected) hostBadges else emptyMap(),
+            activeHostId = if (shown is ModelsRequest.Connected) activeHostId else null,
+            targetForHost = if (shown is ModelsRequest.Connected) {
+                { peerHostId ->
+                    monitor.connectedTarget(
+                        peerHostId = peerHostId,
+                        peerLabel = peerHostId?.let { hostBadges[it]?.label },
+                    )
+                }
+            } else {
+                null
             },
             onClose = monitor::closed,
             onChanged = monitor::changed,

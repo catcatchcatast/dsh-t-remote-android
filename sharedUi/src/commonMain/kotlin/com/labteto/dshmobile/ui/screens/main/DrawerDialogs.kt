@@ -68,48 +68,6 @@ class WorkspaceListExtras(
     val dialogs: @Composable () -> Unit,
 )
 
-@Composable
-private fun HostTargetChips(
-    hosts: List<HostBadgeInfo>,
-    selectedHostId: String?,
-    onSelect: (String) -> Unit,
-) {
-    if (hosts.size <= 1) return
-    val colors = DsTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        hosts.forEach { host ->
-            val selected = host.hostId == selectedHostId
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (selected) colors.bgLayer2 else colors.bgLayer1)
-                    .border(
-                        width = 1.dp,
-                        color = if (selected) colors.accent else colors.borderL2,
-                        shape = RoundedCornerShape(10.dp),
-                    )
-                    .clickable(role = Role.RadioButton) { onSelect(host.hostId) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                HostStatusDot(state = host.state, size = 6.dp)
-                Text(
-                    text = host.label,
-                    style = if (selected) DsType.std14Strong else DsType.small13,
-                    color = if (selected) colors.labelPrimary else colors.labelSecondary,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
 /** Where a new session starts: a workspace, or the harness's home directory. */
 @Composable
 internal fun NewSessionDialog(
@@ -124,30 +82,34 @@ internal fun NewSessionDialog(
     extraRows: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = DsTheme.colors
-    val orderedHosts = remember(hostBadges) {
-        hostBadges.values.sortedWith(
-            compareByDescending<HostBadgeInfo> { it.state == PeerConnectionState.CONNECTED }
-                .thenBy { it.label.lowercase() },
-        )
+    val orderedHosts = remember(hostBadges) { orderedHostBadges(hostBadges) }
+    val hostIdsKey = remember(orderedHosts) { orderedHosts.map { it.hostId } }
+    var selectedHostId by remember(hostIdsKey, activeHostId) {
+        mutableStateOf(defaultTargetHostId(orderedHosts, activeHostId))
     }
-    var selectedHostId by remember(orderedHosts, activeHostId) {
-        mutableStateOf(
-            orderedHosts.firstOrNull { it.hostId == activeHostId }?.hostId
-                ?: orderedHosts.firstOrNull { it.state == PeerConnectionState.CONNECTED }?.hostId
-                ?: orderedHosts.firstOrNull()?.hostId,
-        )
-    }
+    val selectedOffline = selectedHostId != null && hostBadges[selectedHostId]?.state == PeerConnectionState.OFFLINE
     val visibleWorkspaces = remember(workspaces, selectedHostId, orderedHosts) {
         if (orderedHosts.size <= 1 || selectedHostId == null) workspaces
         else workspaces.filter { PeerMeshIds.hostIdOf(it.workspaceId) == selectedHostId }
     }
-    val effectiveHome = selectedHostId?.let { peerHomes[it] } ?: homeCwd
+    val effectiveHome = if (orderedHosts.size > 1) {
+        selectedHostId?.let { peerHomes[it] }
+    } else {
+        selectedHostId?.let { peerHomes[it] } ?: homeCwd
+    }
     DsDialog(title = stringResource(Res.string.chatlist_new_session_in), onDismiss = onDismiss) {
-        HostTargetChips(
+        HostTargetChipBar(
             hosts = orderedHosts,
             selectedHostId = selectedHostId,
             onSelect = { selectedHostId = it },
         )
+        if (selectedOffline) {
+            Text(
+                text = "${hostBadges[selectedHostId]?.label ?: selectedHostId} offline",
+                style = DsType.small13,
+                color = colors.warnLabel,
+            )
+        }
         if (visibleWorkspaces.isEmpty()) {
             Text(
                 stringResource(Res.string.chatlist_no_workspaces),
@@ -159,13 +121,17 @@ internal fun NewSessionDialog(
             SheetRow(
                 title = workspace.title.ifBlank { basename(workspace.path) },
                 subtitle = workspace.path,
-                onClick = { onPick(workspace.workspaceId, PeerMeshIds.hostIdOf(workspace.workspaceId) ?: selectedHostId) },
+                onClick = {
+                    if (!selectedOffline) {
+                        onPick(workspace.workspaceId, PeerMeshIds.hostIdOf(workspace.workspaceId) ?: selectedHostId)
+                    }
+                },
             )
         }
         SheetRow(
             title = stringResource(Res.string.chatlist_home_directory),
             subtitle = effectiveHome,
-            onClick = { onPick(null, selectedHostId) },
+            onClick = { if (!selectedOffline) onPick(null, selectedHostId) },
         )
         extraRows?.invoke(this)
     }
@@ -178,26 +144,27 @@ internal fun NewWorkspaceDialog(
     hostBadges: Map<String, HostBadgeInfo> = emptyMap(),
     activeHostId: String? = null,
 ) {
-    val orderedHosts = remember(hostBadges) {
-        hostBadges.values.sortedWith(
-            compareByDescending<HostBadgeInfo> { it.state == PeerConnectionState.CONNECTED }
-                .thenBy { it.label.lowercase() },
-        )
+    val colors = DsTheme.colors
+    val orderedHosts = remember(hostBadges) { orderedHostBadges(hostBadges) }
+    val hostIdsKey = remember(orderedHosts) { orderedHosts.map { it.hostId } }
+    var selectedHostId by remember(hostIdsKey, activeHostId) {
+        mutableStateOf(defaultTargetHostId(orderedHosts, activeHostId))
     }
-    var selectedHostId by remember(orderedHosts, activeHostId) {
-        mutableStateOf(
-            orderedHosts.firstOrNull { it.hostId == activeHostId }?.hostId
-                ?: orderedHosts.firstOrNull { it.state == PeerConnectionState.CONNECTED }?.hostId
-                ?: orderedHosts.firstOrNull()?.hostId,
-        )
-    }
+    val selectedOffline = selectedHostId != null && hostBadges[selectedHostId]?.state == PeerConnectionState.OFFLINE
     var pathText by remember { mutableStateOf("") }
     DsDialog(title = stringResource(Res.string.chatlist_new_workspace), onDismiss = onDismiss) {
-        HostTargetChips(
+        HostTargetChipBar(
             hosts = orderedHosts,
             selectedHostId = selectedHostId,
             onSelect = { selectedHostId = it },
         )
+        if (selectedOffline) {
+            Text(
+                text = "${hostBadges[selectedHostId]?.label ?: selectedHostId} offline",
+                style = DsType.small13,
+                color = colors.warnLabel,
+            )
+        }
         TextField(
             value = pathText,
             onValueChange = { pathText = it },
@@ -218,7 +185,7 @@ internal fun NewWorkspaceDialog(
                 text = stringResource(Res.string.common_save),
                 onClick = { onCreate(pathText.trim(), selectedHostId) },
                 variant = DsButtonVariant.Info,
-                enabled = pathText.isNotBlank(),
+                enabled = pathText.isNotBlank() && !selectedOffline,
             )
         }
     }
@@ -235,6 +202,7 @@ internal fun WorkspacesDialog(
     workspaces: List<WorkspaceRow>,
     store: SessionStore,
     scope: CoroutineScope,
+    hostBadges: Map<String, HostBadgeInfo> = emptyMap(),
     /** What the platform adds to the list (see [WorkspaceListExtras]); given this dialog's dismiss. */
     extras: (@Composable (onDismiss: () -> Unit) -> WorkspaceListExtras)? = null,
     onDismiss: () -> Unit,
@@ -252,15 +220,25 @@ internal fun WorkspacesDialog(
             )
         }
         workspaces.forEach { workspace ->
+            val badge = resolveHostBadge(workspace.workspaceId, hostBadges)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        workspace.title.ifBlank { basename(workspace.path) },
-                        style = DsType.std14Strong,
-                        color = colors.labelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            workspace.title.ifBlank { basename(workspace.path) },
+                            style = DsType.std14Strong,
+                            color = colors.labelPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (badge != null) {
+                            DrawerHostBadge(badge = badge)
+                        }
+                    }
                     Text(
                         technicalDisplay(workspace.path),
                         style = DsType.mono12,

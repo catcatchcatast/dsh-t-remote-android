@@ -158,6 +158,7 @@ object PeerMeshIds {
         "agentId",
         "parentSessionId",
         "childSessionId",
+        "childId",
         "workspaceId",
         "beforeWorkspaceId",
         "beforeSessionId",
@@ -165,7 +166,6 @@ object PeerMeshIds {
     )
 
     private val EVENT_CORRELATION_KEYS = setOf(
-        "requestId",
         "eventId",
     )
 
@@ -174,6 +174,12 @@ object PeerMeshIds {
         "api-session/status",
         "api-session/activity",
         "api-session/error",
+    )
+
+    private val CONTROL_MAP_KEYS = setOf(
+        "queues",
+        "jobs",
+        "projections",
     )
 
     private val ARRAY_ID_KEYS = setOf(
@@ -263,60 +269,296 @@ object PeerMeshIds {
 
     /** Strips `__<hostId>` from all known ID fields when dispatching a request 1-hop to [hostId]. */
     fun stripHostIds(element: JsonElement, hostId: String, includeRequestId: Boolean = false): JsonElement =
-        rewrite(element, includeRequestId) { s ->
-            val decoded = decode(s)
-            if (decoded != null && decoded.first == hostId) decoded.second else s
-        }
+        rewrite(element, includeRequestId) { s -> stripSingle(s, hostId) }
 
     /** Attaches `__<hostId>` to all known ID fields on responses / stream frames coming from [hostId]. */
     fun attachHostIds(element: JsonElement, hostId: String, includeRequestId: Boolean = false): JsonElement =
         rewrite(element, includeRequestId) { s -> encode(hostId, s) }
 
+    private fun stripSingle(value: String, hostId: String): String {
+        val decoded = decode(value)
+        return if (decoded != null && decoded.first == hostId) decoded.second else value
+    }
+
     /**
-     * Tags a `$events` stream frame from [hostId], including both named ID fields
-     * (`sessionId`, `agentId`, `eventId`, `requestId`) and positional `args[0]` session IDs
-     * carried by `emit` notifications such as `api-session/status`, `api-session/activity`,
-     * `api-session/removed`, and `api-session/error`.
+     * Tags a `$events` stream frame from [hostId], including named ID fields (`sessionId`,
+     * `agentId`, `eventId`), positional `args[0]` session IDs for `api-session` notifications,
+     * and an optional top-level `hostId` on `emit` frames.
      */
     fun tagRemoteEventFrame(frame: JsonObject, hostId: String): JsonObject {
         val tagged = attachHostIds(frame, hostId, includeRequestId = true) as JsonObject
         if (tagged["type"]?.let { (it as? JsonPrimitive)?.contentOrNull } != "emit") return tagged
-        val eventName = tagged["event"]?.let { (it as? JsonPrimitive)?.contentOrNull } ?: return tagged
-        if (eventName !in SESSION_FIRST_ARG_EVENTS) return tagged
-        val args = tagged["args"] as? JsonArray ?: return tagged
-        val first = args.firstOrNull() as? JsonPrimitive ?: return tagged
-        if (!first.isString || first.content.isEmpty()) return tagged
-        val rewrittenArgs = JsonArray(
-            buildList(args.size) {
-                add(JsonPrimitive(encode(hostId, first.content)))
-                for (i in 1 until args.size) add(args[i])
-            },
-        )
-        return JsonObject(tagged + ("args" to rewrittenArgs))
+        val eventName = tagged["event"]?.let { (it as? JsonPrimitive)?.contentOrNull }
+        val args = tagged["args"] as? JsonArray
+        val first = args?.firstOrNull() as? JsonPrimitive
+        val rewrittenArgs = if (eventName in SESSION_FIRST_ARG_EVENTS && args != null && first != null && first.isString && first.content.isNotEmpty()) {
+            val encoded = encode(hostId, first.content)
+            if (encoded != first.content) {
+                JsonArray(
+                    buildList(args.size) {
+                        add(JsonPrimitive(encoded))
+                        for (i in 1 until args.size) add(args[i])
+                    },
+                )
+            } else {
+                args
+            }
+        } else {
+            args
+        }
+        val extra = buildMap<String, JsonElement> {
+            put("hostId", JsonPrimitive(hostId))
+            if (rewrittenArgs != null && rewrittenArgs !== args) put("args", rewrittenArgs)
+        }
+        return JsonObject(tagged + extra)
     }
 
+    /**
+     * Tags a `session/control` stream frame from [hostId]:
+     * - `baseline`: rewrites map keys in `value.{queues, jobs, projections}` and stamps top-level `hostId`.
+     * - `projection`: tags `sessionId` plus both 0.2.2 `changes[].(key, val)` and 0.2.1 `(key, value)`
+     *   for `subagentCatalog` and `agentTeam`.
+     * - `queue` / `jobs`: tags `sessionId` and nested known IDs.
+     */
+    fun tagSessionControlFrame(frame: JsonObject, hostId: String): JsonObject {
+        val frameType = (frame["type"] as? JsonPrimitive)?.contentOrNull
+        return when (frameType) {
+            "baseline" -> {
+                val rawValue = frame["value"] as? JsonObject
+                if (rawValue == null) {
+                    JsonObject((attachHostIds(frame, hostId) as JsonObject) + ("hostId" to JsonPrimitive(hostId)))
+                } else {
+                    val newValueFields = LinkedHashMap<String, JsonElement>(rawValue.size)
+                    for ((k, v) in rawValue) {
+                        if (k in CONTROL_MAP_KEYS && v is JsonObject) {
+                            val remapped = LinkedHashMap<String, JsonElement>(v.size)
+                            for ((rawSid, entryVal) in v) {
+                                remapped[encode(hostId, rawSid)] = attachHostIds(entryVal, hostId)
+                            }
+                            newValueFields[k] = JsonObject(remapped)
+                        } else {
+                            newValueFields[k] = attachHostIds(v, hostId)
+                        }
+                    }
+                    JsonObject(frame + mapOf("value" to JsonObject(newValueFields), "hostId" to JsonPrimitive(hostId)))
+                }
+            }
+            "projection" -> {
+                var tagged = attachHostIds(frame, hostId) as JsonObject
+                val changes = tagged["changes"] as? JsonArray
+                if (changes != null) {
+                    var anyChanged = false
+                    val mapped = ArrayList<JsonElement>(changes.size)
+                    for (item in changes) {
+                        val obj = item as? JsonObject
+                        val key = (obj?.get("key") as? JsonPrimitive)?.contentOrNull
+                        val v = obj?.get("val")
+                        if (obj != null && key != null && v != null && (key == "subagentCatalog" || key == "agentTeam")) {
+                            val rewrittenVal = rewriteProjectionPayload(key, v) { s -> encode(hostId, s) }
+                            if (rewrittenVal !== v) {
+                                mapped.add(JsonObject(obj + ("val" to rewrittenVal)))
+                                anyChanged = true
+                            } else {
+                                mapped.add(item)
+                            }
+                        } else {
+                            mapped.add(item)
+                        }
+                    }
+                    if (anyChanged) tagged = JsonObject(tagged + ("changes" to JsonArray(mapped)))
+                } else {
+                    val key = (tagged["key"] as? JsonPrimitive)?.contentOrNull
+                    val v = tagged["value"]
+                    if (key != null && v != null && (key == "subagentCatalog" || key == "agentTeam")) {
+                        val rewrittenVal = rewriteProjectionPayload(key, v) { s -> encode(hostId, s) }
+                        if (rewrittenVal !== v) tagged = JsonObject(tagged + ("value" to rewrittenVal))
+                    }
+                }
+                tagged
+            }
+            else -> attachHostIds(frame, hostId) as JsonObject
+        }
+    }
+
+    /** Path-scoped tagging for `/api/subagents/list` (`result.value.entries[].id`). */
+    fun tagSubagentEntries(value: JsonElement, hostId: String): JsonElement {
+        val obj = value as? JsonObject ?: return value
+        val entries = obj["entries"] as? JsonArray ?: return value
+        val rewritten = rewriteObjectIdArray(entries) { s -> encode(hostId, s) }
+        return if (rewritten === entries) value else JsonObject(obj + ("entries" to rewritten))
+    }
+
+    /** Extracts target hostId for `/api/schedule/edit` & `/api/schedule/history`, prioritizing `request.id`. */
+    fun extractScheduleHostId(request: JsonObject?): String? {
+        if (request == null) return null
+        val args = (request["payload"] as? JsonObject)?.get("args") as? JsonObject
+        val reqObj = args?.get("request") as? JsonObject
+        val primaryId = ((reqObj?.get("id") ?: args?.get("id")) as? JsonPrimitive)?.contentOrNull
+        if (primaryId != null) {
+            decode(primaryId)?.let { return it.first }
+        }
+        return extractHostId(request)
+    }
+
+    /** Strips `__<hostId>` from `/api/schedule` request `id` plus known session/workspace IDs. */
+    fun stripScheduleIds(request: JsonObject, hostId: String): JsonObject {
+        val base = stripHostIds(request, hostId) as JsonObject
+        val payload = base["payload"] as? JsonObject ?: return base
+        val args = payload["args"] as? JsonObject ?: return base
+        var newArgs = args
+        val reqObj = args["request"] as? JsonObject
+        if (reqObj != null) {
+            val updatedReq = rewriteObjectIdField(reqObj) { s -> stripSingle(s, hostId) }
+            if (updatedReq !== reqObj) newArgs = JsonObject(newArgs + ("request" to updatedReq))
+        }
+        val updatedTopArgs = rewriteObjectIdField(newArgs) { s -> stripSingle(s, hostId) }
+        if (updatedTopArgs !== newArgs) newArgs = updatedTopArgs
+        return if (newArgs === args) base else JsonObject(base + ("payload" to JsonObject(payload + ("args" to newArgs))))
+    }
+
+    /** Path-scoped tagging for `/api/schedule` response `result.value`. */
+    fun tagScheduleValue(path: String, value: JsonElement, hostId: String): JsonElement {
+        val base = attachHostIds(value, hostId)
+        val transform: (String) -> String = { s -> encode(hostId, s) }
+        return when (path) {
+            "/api/schedule/catalog" -> {
+                if (base is JsonArray) rewriteObjectIdArray(base, transform) else base
+            }
+            "/api/schedule/list" -> {
+                val obj = base as? JsonObject ?: return base
+                val items = obj["items"] as? JsonArray ?: return base
+                val rewritten = rewriteObjectIdArray(items, transform)
+                if (rewritten === items) base else JsonObject(obj + ("items" to rewritten))
+            }
+            "/api/schedule/edit", "/api/schedule/history" -> {
+                val obj = base as? JsonObject ?: return base
+                var out = rewriteObjectIdField(obj, transform)
+                val record = out["record"] as? JsonObject
+                if (record != null) {
+                    val rewrittenRec = rewriteObjectIdField(record, transform)
+                    if (rewrittenRec !== record) out = JsonObject(out + ("record" to rewrittenRec))
+                }
+                out
+            }
+            else -> base
+        }
+    }
+
+    private fun rewriteProjectionPayload(key: String, value: JsonElement, transform: (String) -> String): JsonElement =
+        when (key) {
+            "subagentCatalog" -> when (value) {
+                is JsonArray -> rewriteObjectIdArray(value, transform)
+                is JsonObject -> {
+                    val entries = value["entries"] as? JsonArray ?: return value
+                    val rewritten = rewriteObjectIdArray(entries, transform)
+                    if (rewritten === entries) value else JsonObject(value + ("entries" to rewritten))
+                }
+                else -> value
+            }
+            "agentTeam" -> {
+                val obj = value as? JsonObject ?: return value
+                val members = obj["members"] as? JsonArray ?: return value
+                val rewritten = rewriteObjectIdArray(members, transform)
+                if (rewritten === members) value else JsonObject(obj + ("members" to rewritten))
+            }
+            else -> value
+        }
+
+    private fun rewriteObjectIdField(obj: JsonObject, transform: (String) -> String): JsonObject {
+        val raw = obj["id"] as? JsonPrimitive ?: return obj
+        if (!raw.isString || raw.content.isEmpty()) return obj
+        val next = transform(raw.content)
+        return if (next == raw.content) obj else JsonObject(obj + ("id" to JsonPrimitive(next)))
+    }
+
+    private fun rewriteObjectIdArray(arr: JsonArray, transform: (String) -> String): JsonArray {
+        var changed = false
+        val out = ArrayList<JsonElement>(arr.size)
+        for (item in arr) {
+            val obj = item as? JsonObject
+            if (obj != null) {
+                val rewritten = rewriteObjectIdField(obj, transform)
+                if (rewritten !== obj) changed = true
+                out.add(rewritten)
+            } else {
+                out.add(item)
+            }
+        }
+        return if (changed) JsonArray(out) else arr
+    }
+
+    /** Copy-on-write recursive rewriter: returns the exact original reference when no descendant changes. */
     private fun rewrite(element: JsonElement, includeRequestId: Boolean, transform: (String) -> String): JsonElement =
         when (element) {
-            is JsonObject -> JsonObject(
-                element.mapValues { (key, value) ->
-                    when {
+            is JsonObject -> {
+                var changed = false
+                var out: LinkedHashMap<String, JsonElement>? = null
+                var idx = 0
+                for ((key, value) in element) {
+                    val nextValue: JsonElement = when {
                         (key in SCALAR_ID_KEYS || (includeRequestId && key in EVENT_CORRELATION_KEYS)) &&
-                            value is JsonPrimitive && value.isString ->
-                            JsonPrimitive(transform(value.content))
-                        key in ARRAY_ID_KEYS && value is JsonArray ->
-                            JsonArray(
-                                value.map { item ->
-                                    if (item is JsonPrimitive && item.isString) JsonPrimitive(transform(item.content))
-                                    else rewrite(item, includeRequestId, transform)
-                                },
-                            )
+                            value is JsonPrimitive && value.isString -> {
+                            val t = transform(value.content)
+                            if (t == value.content) value else JsonPrimitive(t)
+                        }
+                        key in ARRAY_ID_KEYS && value is JsonArray -> {
+                            var arrChanged = false
+                            val mapped = ArrayList<JsonElement>(value.size)
+                            for (item in value) {
+                                val nextItem = if (item is JsonPrimitive && item.isString) {
+                                    val t = transform(item.content)
+                                    if (t == item.content) item else JsonPrimitive(t)
+                                } else {
+                                    rewrite(item, includeRequestId, transform)
+                                }
+                                if (nextItem !== item) arrChanged = true
+                                mapped.add(nextItem)
+                            }
+                            if (arrChanged) JsonArray(mapped) else value
+                        }
+                        key == "subagentCatalog" && (value is JsonArray || value is JsonObject) -> {
+                            val nested = rewrite(value, includeRequestId, transform)
+                            rewriteProjectionPayload("subagentCatalog", nested, transform)
+                        }
+                        key == "agentTeam" && value is JsonObject -> {
+                            val nested = rewrite(value, includeRequestId, transform) as JsonObject
+                            rewriteProjectionPayload("agentTeam", nested, transform)
+                        }
                         value is JsonObject || value is JsonArray ->
                             rewrite(value, includeRequestId, transform)
                         else -> value
                     }
-                },
-            )
-            is JsonArray -> JsonArray(element.map { rewrite(it, includeRequestId, transform) })
+                    if (!changed && nextValue !== value) {
+                        changed = true
+                        out = LinkedHashMap<String, JsonElement>(element.size)
+                        var copyIdx = 0
+                        for ((k2, v2) in element) {
+                            if (copyIdx++ == idx) break
+                            out[k2] = v2
+                        }
+                    }
+                    if (changed) {
+                        out!![key] = nextValue
+                    }
+                    idx++
+                }
+                if (changed) JsonObject(out!!) else element
+            }
+            is JsonArray -> {
+                var changed = false
+                var out: ArrayList<JsonElement>? = null
+                for (i in element.indices) {
+                    val item = element[i]
+                    val nextItem = rewrite(item, includeRequestId, transform)
+                    if (!changed && nextItem !== item) {
+                        changed = true
+                        out = ArrayList<JsonElement>(element.size)
+                        for (j in 0 until i) out.add(element[j])
+                    }
+                    if (changed) out!!.add(nextItem)
+                }
+                if (changed) JsonArray(out!!) else element
+            }
             else -> element
         }
 

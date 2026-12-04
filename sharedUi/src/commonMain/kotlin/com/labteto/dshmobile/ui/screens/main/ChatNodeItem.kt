@@ -770,10 +770,17 @@ private fun toolCardActions(card: ToolCardView, context: ChatNodeContext): ToolC
         )
     }
     is SubagentCard -> {
-        val child = card.childId
+        val rawChild = card.childId
+        val matchedEntry = rawChild?.let { id ->
+            context.subagentRunning[id]?.let { id to it }
+                ?: context.subagentRunning.entries.firstOrNull { (k, _) ->
+                    com.labteto.dshmobile.core.wire.PeerMeshIds.decode(k)?.second == id
+                }?.let { it.key to it.value }
+        }
+        val effectiveId = matchedEntry?.first ?: rawChild
         ToolCardActions(
-            openSubagent = context.onOpenSubagent?.let { open -> child?.let { id -> { open(id) } } },
-            subagentRunning = child?.let { context.subagentRunning[it] },
+            openSubagent = context.onOpenSubagent?.let { open -> effectiveId?.let { id -> { open(id) } } },
+            subagentRunning = matchedEntry?.second,
         )
     }
     else -> ToolCardActions.None

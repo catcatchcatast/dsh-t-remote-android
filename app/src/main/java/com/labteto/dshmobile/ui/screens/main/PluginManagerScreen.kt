@@ -61,6 +61,14 @@ internal fun PluginManagerScreen(onClose: () -> Unit, onDraftOpened: () -> Unit 
         return
     }
     val connection by store.connectionState.collectAsStateWithLifecycle()
+    val peerMeshManager = com.labteto.dshmobile.ui.rememberPeerMeshManager()
+    val hostBadges by peerMeshManager.peerBadges.collectAsStateWithLifecycle()
+    val activeHostId by store.activeHostId.collectAsStateWithLifecycle()
+    val activePeerLabel = remember(hostBadges, activeHostId) {
+        if (hostBadges.size <= 1) null
+        else activeHostId?.let { hostBadges[it]?.label }
+            ?: hostBadges.values.firstOrNull { it.state == PeerConnectionState.CONNECTED }?.label
+    }
     val host = store.activeHostKey
     val scope = rememberCoroutineScope()
     val colors = DsTheme.colors
@@ -307,6 +315,7 @@ internal fun PluginManagerScreen(onClose: () -> Unit, onDraftOpened: () -> Unit 
     val marketAll = stringResource(R.string.market_filter_all)
     LazyFeaturePage(
         title = stringResource(R.string.settings_plugins),
+        subtitle = activePeerLabel,
         onClose = onClose,
         onRefresh = { if (!busy) { if (view == PluginView.DISCOVER) { recheckMarket(); browser.refresh() } else revision++ } },
         footer = {

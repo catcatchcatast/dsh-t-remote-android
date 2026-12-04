@@ -21,6 +21,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import com.labteto.dshmobile.connection.HostsStore
 import com.labteto.dshmobile.notify.DshNotifications
+import com.labteto.dshmobile.notify.PendingSessionLink
 import com.labteto.dshmobile.ui.AppRoot
 import com.labteto.dshmobile.ui.input.LocalShortcutRouter
 import com.labteto.dshmobile.ui.input.ShortcutCatalog
@@ -80,6 +81,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         OpenRuntimeControls.from(intent)
+        PendingSessionLink.from(intent)
 
         setContent {
             CompositionLocalProvider(LocalShortcutRouter provides shortcuts) {
@@ -91,6 +93,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         OpenRuntimeControls.from(intent)
+        PendingSessionLink.from(intent)
     }
 
     /**

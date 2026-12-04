@@ -248,6 +248,8 @@ sealed class RemoteEventFrame {
         @SerialName("type") override val type: String = "emit",
         @SerialName("event") val event: String,
         @SerialName("args") val args: List<JsonElement> = emptyList(),
+        /** Optional originating peer hostId stamped by multi-host PeerMesh; null in single-host mode. */
+        @SerialName("hostId") val hostId: String? = null,
     ) : RemoteEventFrame()
 
     /**

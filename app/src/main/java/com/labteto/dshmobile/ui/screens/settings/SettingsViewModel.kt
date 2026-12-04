@@ -12,6 +12,7 @@ import com.labteto.dshmobile.connection.ProbeOutcome
 import com.labteto.dshmobile.connection.ProbeTimeouts
 import com.labteto.dshmobile.connection.RelayCredentialStore
 import com.labteto.dshmobile.runtime.BuiltInHarnessHost
+import com.labteto.dshmobile.tailnet.PeerMeshManager
 import com.labteto.dshmobile.update.UpdateChecker
 import com.labteto.dshmobile.termux.HarnessControl
 import com.labteto.dshmobile.termux.TermuxHarnessController
@@ -60,6 +61,7 @@ class SettingsViewModel @Inject constructor(
     private val updateChecker: UpdateChecker,
     private val termux: TermuxHarnessController,
     private val discoveryEngine: DiscoveryEngine,
+    private val peerMeshManager: PeerMeshManager,
     /** The built-in harness; its control page opens from the "Harness on this phone" card. */
     val builtIn: BuiltInHarnessHost,
 ) : ViewModel() {
@@ -188,6 +190,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             hostsStore.hosts.first().forEach { hostsStore.removeHost(it.id) }
             credentials.clear()
+            peerMeshManager.clearAllPeers()
             onDone()
         }
     }

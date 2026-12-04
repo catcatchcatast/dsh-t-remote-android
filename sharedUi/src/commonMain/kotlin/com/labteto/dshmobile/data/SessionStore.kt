@@ -480,7 +480,8 @@ class SessionStore(
 
     val pluginOperations = PluginOperations(scope, ::apiForHost, platform.pluginOperationStore,
         observe = { featureObserver(HarnessFeature.PLUGIN_MANAGEMENT) },
-        available = { pluginManagementAvailable.value != false })
+        available = { pluginManagementAvailable.value != false },
+        currentPeerHostId = { _activeHostId.value })
     val connectionState = connection.state
     val activeHostKey: String? get() = connection.state.value.host?.let { "${it.baseUrl}|${it.id}" }
     val panels = com.labteto.dshmobile.ui.screens.main.PanelRepository()
@@ -496,12 +497,6 @@ class SessionStore(
         return result
     }
 
-    /**
-     * Asks the harness again whether it mounts the plugin market. The answer is cached per connection, and the market
-     * is an optional bundle that is turned on and off while the app is connected, so the Plugins page asks again
-     * whenever plugin state may have changed (it opens, a bundle or plugin is switched, something is installed or
-     * removed, the harness says the plugins changed, Refresh). An answer here can turn the market on as well as off.
-     */
     suspend fun recheckPluginMarket(api: DshApiClient) {
         featureCall(HarnessFeature.PLUGIN_MARKET, api, authoritative = true) { api.marketIndexes() }
     }
@@ -516,12 +511,103 @@ class SessionStore(
         }
     }
 
+    private data class HostCatalogSnapshot(
+        var agentPresets: AgentPresetListValue? = null,
+        var permissionCatalog: PermissionCatalog? = null,
+        var modelCatalog: ModelCatalog? = null,
+    )
+    private val hostCatalogCache = mutableMapOf<String, HostCatalogSnapshot>()
+    private val peerHomesCache = mutableMapOf<String, String>()
+    private val pendingOnlinePeers = LinkedHashSet<String>()
+    private var peerOnlineSyncJob: Job? = null
+    @Volatile
+    private var nudgeOfflinePeersCallback: (() -> Unit)? = null
+
+    fun bindNudgeOfflinePeers(callback: () -> Unit) {
+        nudgeOfflinePeersCallback = callback
+    }
+
+    fun updatePeerHomes(homes: Map<String, String>) {
+        synchronized(lock) {
+            peerHomesCache.clear()
+            peerHomesCache.putAll(homes)
+        }
+        syncHostInfoHome(_activeHostId.value)
+    }
+
+    private fun syncHostInfoHome(hostId: String?) {
+        val home = if (hostId != null) synchronized(lock) { peerHomesCache[hostId] } else null
+        val cur = _hostInfo.value ?: return
+        if (!home.isNullOrBlank() && cur.home != home) {
+            _hostInfo.value = cur.copy(home = home)
+        }
+    }
+
+    fun onPeerBecameOnline(hostId: String) {
+        if (hostId.isBlank() || connection.state.value.phase != ConnectionPhase.CONNECTED) return
+        synchronized(lock) { pendingOnlinePeers.add(hostId) }
+        peerOnlineSyncJob?.cancel()
+        peerOnlineSyncJob = scope.launch {
+            kotlinx.coroutines.delay(150)
+            val batch = synchronized(lock) {
+                val copy = pendingOnlinePeers.toList()
+                pendingOnlinePeers.clear()
+                copy
+            }
+            if (batch.isEmpty() || connection.state.value.phase != ConnectionPhase.CONNECTED) return@launch
+            coroutineScope {
+                for (hid in batch) {
+                    launch { refreshSessionsForHost(hid) }
+                }
+            }
+            val reopen = synchronized(lock) {
+                val sid = currentId
+                val open = openCount
+                val needsReopen = sid != null &&
+                    com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sid) in batch &&
+                    (followJob == null || followJob?.isActive != true)
+                if (needsReopen) sid!! to open else null
+            }
+            if (reopen != null) {
+                clearConnectionError()
+                startFollow(reopen.first, reopen.second)
+                startJobs(reopen.first, reopen.second)
+            }
+        }
+    }
+
+    fun onPeerOffline(hostId: String) {
+        if (hostId.isBlank()) return
+        synchronized(lock) {
+            var changed = false
+            for ((sid, row) in sessionRows) {
+                if (com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sid) == hostId && row.running) {
+                    sessionRows[sid] = row.copy(running = false)
+                    runningBySession[sid] = false
+                    changed = true
+                }
+            }
+            if (changed) {
+                val openId = currentId
+                if (openId != null && com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(openId) == hostId) {
+                    rebuildCurrentLocked()
+                }
+                emitSessionsLocked()
+            }
+        }
+    }
+
     private fun probeFeatures() {
         val api = connection.connectedApi ?: return
+        // Avoid tripping fail-fast 503 if activeHostId happens to point at an offline peer during reconnect.
+        val probeApi = _activeHostId.value?.let { aid ->
+            val online = synchronized(lock) { peerHomesCache.keys.firstOrNull { it != aid } }
+            if (online != null) api.forPeer(online) else api
+        } ?: api
         scope.launch { featureCall(HarnessFeature.AUTOMATION, api) { api.automationCatalog() } }
-        scope.launch { featureCall(HarnessFeature.PLUGIN_MANAGEMENT, api) { api.pluginBundles() } }
+        scope.launch { featureCall(HarnessFeature.PLUGIN_MANAGEMENT, api) { probeApi.pluginBundles() } }
         // `listIndexes` never fetches an index; it only says whether the market is there.
-        scope.launch { featureCall(HarnessFeature.PLUGIN_MARKET, api) { api.marketIndexes() } }
+        scope.launch { featureCall(HarnessFeature.PLUGIN_MARKET, api) { probeApi.marketIndexes() } }
         probeUiAddons()
     }
 
@@ -734,24 +820,27 @@ class SessionStore(
     fun quotaProvider(): String? = quotaSelection()?.provider
 
     /** The connection the account balance and the "no subscriptions-auth" evidence belong to. */
-    private fun quotaHostKey(): String? {
+    private fun quotaHostKey(peerHostId: String? = _activeHostId.value): String? {
         if (connection.state.value.phase != ConnectionPhase.CONNECTED) return null
         val generation = connection.generation ?: return null
         val host = connection.state.value.host ?: return null
-        return "${host.id}|${host.baseUrl}|${generation.clientId}"
+        val suffix = peerHostId?.takeIf { it.isNotBlank() }?.let { "|$it" }.orEmpty()
+        return "${host.id}|${host.baseUrl}|${generation.clientId}$suffix"
     }
 
-    private fun quotaIdentity(): String? {
-        val host = quotaHostKey() ?: return null
+    private fun quotaIdentity(peerHostId: String? = _activeHostId.value): String? {
+        val host = quotaHostKey(peerHostId) ?: return null
         val sid = currentSessionId.value ?: return null
         return "$host|$sid|${quotaProvider()}"
     }
 
     suspend fun refreshQuota(includeAll: Boolean = false, recheck: Boolean = false) = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
-        val identity = quotaIdentity()
-        quotaRepository.bind(identity, quotaHostKey())
+        val targetPeerId = _activeHostId.value
+        val identity = quotaIdentity(targetPeerId)
+        quotaRepository.bind(identity, quotaHostKey(targetPeerId))
         if (identity == null) return@withContext
-        val api = connection.connectedApi ?: return@withContext
+        val rawApi = connection.connectedApi ?: return@withContext
+        val api = if (!targetPeerId.isNullOrBlank()) rawApi.forPeer(targetPeerId) else rawApi
         val metadata = com.labteto.dshmobile.core.wire.dto.AccountUiMetadata(
             platform.appVersion, platform.languageTag, platform.timeZoneOffsetSeconds,
         )
@@ -1007,6 +1096,8 @@ class SessionStore(
             uiAddonsSettings.reset()
             uiAddonsDiscovery.cancel()
             _uiAddonsInventory.value = null
+            _activeHostId.value = null
+            synchronized(lock) { hostCatalogCache.clear() }
         }
         else if (prev.phase == ConnectionPhase.CONNECTED && state.phase != ConnectionPhase.CONNECTED) questionSessions.disconnect()
         // A switch in flight when the socket drops can no longer be confirmed by a frame
@@ -1148,7 +1239,7 @@ class SessionStore(
      */
     private fun handleEventFrame(frame: RemoteEventFrame) {
         when (frame) {
-            is RemoteEventFrame.Emit -> handleNotification(frame.event, frame.args)
+            is RemoteEventFrame.Emit -> handleNotification(frame.event, frame.args, frame.hostId)
             is RemoteEventFrame.Waterfall -> handleWaterfall(frame)
             is RemoteEventFrame.Cancel -> handleWaterfallCancelled(frame.eventId)
             // Consumed by the connection loop's handshake; it never forwards one.
@@ -1165,7 +1256,7 @@ class SessionStore(
      * is why every one of them is either repairable from the session list baseline or purely
      * advisory.
      */
-    private fun handleNotification(event: String, args: List<JsonElement>) {
+    private fun handleNotification(event: String, args: List<JsonElement>, sourceHostId: String? = null) {
         _hostEvents.tryEmit(event to args)
         pluginOperations.event(activeHostKey, event, args)
         fun str(i: Int) = args.getOrNull(i)?.jsonPrimitive?.contentOrNull
@@ -1177,7 +1268,7 @@ class SessionStore(
                 val running = args.getOrNull(1)?.jsonPrimitive?.booleanOrNull ?: false
                 setRunning(sid, running)
             }
-            "permission-presets/catalog-changed" -> scope.launch { refreshPermissionCatalog() }
+            "permission-presets/catalog-changed" -> scope.launch { refreshPermissionCatalog(sourceHostId) }
             "api-session/activity" -> {
                 // Only reorders the list; the durable value is the session's own projection, so a
                 // missed one is corrected by the next list read rather than lost.
@@ -1194,7 +1285,7 @@ class SessionStore(
                 uiAddonsSettings.onDocumentUpdated(ns, (args.getOrNull(1) as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toLongOrNull())
             }
             "agent-preset/selected" -> scope.launch {
-                refreshAgentPresets()
+                refreshAgentPresets(sourceHostId)
                 refreshCommands()
             }
             // The rest of the host's allowlist is either developer tooling (`cordis/*`), or a
@@ -1300,7 +1391,15 @@ class SessionStore(
                 // A host that still computes queues wins for the sessions it names; every other
                 // session's pending work is rebuilt from its own `inbox` projection.
                 val legacy = frame.value.queues.mapValues { (_, items) -> items.map(::queuedInboxItemToQueueItem) }
-                queuesBySession.value = inboxQueuesFrom(frame.value.projections) + legacy
+                val incomingQueues = inboxQueuesFrom(frame.value.projections) + legacy
+                val baselineHost = frame.hostId
+                queuesBySession.value = if (baselineHost == null) {
+                    incomingQueues
+                } else {
+                    queuesBySession.value.filterKeys {
+                        com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(it) != baselineHost
+                    } + incomingQueues
+                }
                 synchronized(lock) {
                     var changed = false
                     frame.value.projections.forEach { (sessionId, block) ->
@@ -1320,6 +1419,7 @@ class SessionStore(
                     if (changed) emitSessionsLocked()
                 }
                 val sid = synchronized(lock) { currentId } ?: return
+                if (baselineHost != null && com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sid) != baselineHost) return
                 frame.value.queues[sid]?.let { items -> applyQueue(sid, items) }
                 frame.value.jobs[sid]?.let { jobs -> applyJobs(sid, jobs) }
                 frame.value.projections[sid]?.let { block -> applyProjectionBaseline(sid, block) }
@@ -1981,51 +2081,11 @@ class SessionStore(
      */
     suspend fun refreshSessions(quiet: Boolean = false): SessionListRefresh {
         val api = apiOrNull() ?: return SessionListRefresh.Failed()
+        if (!quiet) nudgeOfflinePeersCallback?.invoke()
         return when (val r = api.sessionList(null)) {
             is RpcResult.Ok -> {
                 clearConnectionError()
-                synchronized(lock) {
-                    val previous = if (sessionRows.isEmpty()) emptyMap() else HashMap(sessionRows)
-                    sessionRows.clear()
-                    for (item in r.value.items) {
-                        // A sequenced list row is the host's current title, so a rename made on
-                        // the desktop replaces the one held here; a cached hint never does.
-                        val title = listedTitle(
-                            held = titleBySession[item.sessionId],
-                            listed = extractTitle(item.projections),
-                            listedIsCurrent = item.projections?.kind != "cached",
-                        )?.also { titleBySession[item.sessionId] = it }
-                        runningBySession[item.sessionId] = item.running
-                        val built = SessionRow(
-                            sessionId = item.sessionId,
-                            title = title,
-                            running = item.running,
-                            blank = effectiveBlank(item.blank, item.sessionId in engagedSessions),
-                            parentSessionId = item.parentSessionId,
-                            origin = item.origin,
-                            cwd = item.cwd,
-                            agentPreset = listedAgentPresetLocked(item),
-                            updatedAt = item.updatedAt,
-                            pendingInteraction = null,
-                            formatStatus = item.formatStatus,
-                            subagent = subagentIdentityOf(
-                                item.origin,
-                                item.parentSessionId,
-                                item.projections?.values?.get(SUBAGENT_IDENTITY_PROJECTION),
-                            ),
-                        )
-                        val old = previous[item.sessionId]
-                        sessionRows[item.sessionId] = if (old != null && old == built) old else built
-                    }
-                    // A session the host no longer lists has nothing left to remember.
-                    engagedSessions.retainAll(sessionRows.keys)
-                    runningBySession.keys.retainAll(sessionRows.keys)
-                    val openId = currentId
-                    if (openId != null && previous[openId]?.running != sessionRows[openId]?.running) {
-                        rebuildCurrentLocked()
-                    }
-                    emitSessionsLocked()
-                }
+                applySessionListResult(r.value.items, r.value.meshRespondedHosts?.toSet())
                 sessionSyncThrottle.markFresh()
                 SessionListRefresh.Done
             }
@@ -2033,6 +2093,79 @@ class SessionStore(
                 if (quiet) log("background session list failed: ${r.error.message}") else setConnectionError(r.error.message)
                 SessionListRefresh.Failed(r.error.message)
             }
+        }
+    }
+
+    /** 1-host delta session list refresh triggered when a single peer joins or reconnects. */
+    suspend fun refreshSessionsForHost(hostId: String): SessionListRefresh {
+        val api = apiOrNull() ?: return SessionListRefresh.Failed()
+        return when (val r = kotlinx.coroutines.withContext(com.labteto.dshmobile.core.wire.PeerTargetHost(hostId)) {
+            api.sessionList(null)
+        }) {
+            is RpcResult.Ok -> {
+                applySessionListResult(r.value.items, setOf(hostId))
+                SessionListRefresh.Done
+            }
+            is RpcResult.Err -> {
+                log("delta session list for $hostId failed: ${r.error.message}")
+                SessionListRefresh.Failed(r.error.message)
+            }
+        }
+    }
+
+    private fun applySessionListResult(items: List<SessionSummary>, scopedHosts: Set<String>?) {
+        synchronized(lock) {
+            val previous = if (sessionRows.isEmpty()) emptyMap() else HashMap(sessionRows)
+            if (scopedHosts == null) {
+                sessionRows.clear()
+            } else {
+                // Keep rows belonging to offline/non-responding peers untouched; replace only responding peers.
+                val preserved = sessionRows.filterKeys { sid ->
+                    com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sid) !in scopedHosts
+                }
+                sessionRows.clear()
+                sessionRows.putAll(preserved)
+            }
+            for (item in items) {
+                val title = listedTitle(
+                    held = titleBySession[item.sessionId],
+                    listed = extractTitle(item.projections),
+                    listedIsCurrent = item.projections?.kind != "cached",
+                )?.also { titleBySession[item.sessionId] = it }
+                runningBySession[item.sessionId] = item.running
+                val built = SessionRow(
+                    sessionId = item.sessionId,
+                    title = title,
+                    running = item.running,
+                    blank = effectiveBlank(item.blank, item.sessionId in engagedSessions),
+                    parentSessionId = item.parentSessionId,
+                    origin = item.origin,
+                    cwd = item.cwd,
+                    agentPreset = listedAgentPresetLocked(item),
+                    updatedAt = item.updatedAt,
+                    pendingInteraction = null,
+                    formatStatus = item.formatStatus,
+                    subagent = subagentIdentityOf(
+                        item.origin,
+                        item.parentSessionId,
+                        item.projections?.values?.get(SUBAGENT_IDENTITY_PROJECTION),
+                    ),
+                )
+                val old = previous[item.sessionId]
+                sessionRows[item.sessionId] = if (old != null && old == built) old else built
+            }
+            if (scopedHosts != null && sessionRows.size > 1) {
+                val sorted = sessionRows.entries.sortedByDescending { it.value.updatedAt }
+                sessionRows.clear()
+                for ((k, v) in sorted) sessionRows[k] = v
+            }
+            engagedSessions.retainAll(sessionRows.keys)
+            runningBySession.keys.retainAll(sessionRows.keys)
+            val openId = currentId
+            if (openId != null && previous[openId]?.running != sessionRows[openId]?.running) {
+                rebuildCurrentLocked()
+            }
+            emitSessionsLocked()
         }
     }
 
@@ -2096,7 +2229,11 @@ class SessionStore(
             val same = currentId == sessionId
             currentId = sessionId
             _currentSessionId.value = sessionId
-            com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sessionId)?.let { _activeHostId.value = it }
+            val prevHostId = _activeHostId.value
+            val nextHostId = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sessionId)
+            if (nextHostId != null) _activeHostId.value = nextHostId
+            val hostSwitched = nextHostId != null && nextHostId != prevHostId
+            val cachedForHost = nextHostId?.let { hostCatalogCache[it] }
             currentEvents.clear()
             currentHasMore = false
             currentBlank = sessionRows[sessionId]?.blank ?: true
@@ -2110,35 +2247,33 @@ class SessionStore(
                 _currentConversation.value = null
                 _jobs.value = emptyList()
                 _skills.value = emptyList()
-                _models.value = null
+                _models.value = cachedForHost?.modelCatalog
                 _subagents.value = emptyList()
                 _subagentConversation.value = null
                 _subagentMode.value = null
                 _commands.value = emptyList()
             }
-            open to resolved
+            if (hostSwitched && cachedForHost != null) {
+                cachedForHost.agentPresets?.let { _agentPresets.value = it }
+                cachedForHost.permissionCatalog?.let { permissionCatalog.value = it }
+            }
+            Triple(open, resolved, nextHostId to (cachedForHost == null || cachedForHost.agentPresets == null || cachedForHost.permissionCatalog == null))
         } ?: return@withContext
-        val (open, subagent) = opened
+        val (open, subagent, hostSync) = opened
+        val (targetHostId, needsHostCatalogFetch) = hostSync
+        if (targetHostId != null) syncHostInfoHome(targetHostId)
         _loadOlderFailed.value = false
         startFollow(sessionId, open)
         startJobs(sessionId, open)
-        // Everything past the follow stream furnishes the chrome around the transcript — the skill
-        // and model pickers, the subagent list, the command catalog — and none of it is needed to
-        // paint a single message. Run in series they stacked four round trips onto every session
-        // tap, which is what made switching sessions feel like loading them. The follow stream is
-        // already open by this point, so the transcript arrives while these are still in flight.
-        //
-        // `refreshSubagents` and `refreshCommands` read the open session from `currentId`, which
-        // was set synchronously above, so they still target this session rather than a stale one.
         coroutineScope {
-            // `skills/list` is an agent-scoped read that resolves the ordinary agent identity, and
-            // a child's is owned by subagent routing; nothing in a child transcript needs it.
             if (subagent == null) launch { loadSkills(sessionId) }
             launch { loadModels(sessionId) }
             launch { refreshSubagents() }
             launch { refreshCommands() }
-            // A child landing would be filtered on the next launch anyway (see InitialSession), so
-            // remembering one here only displaces the session the app would otherwise return to.
+            if (targetHostId != null && needsHostCatalogFetch) {
+                launch { refreshAgentPresets(targetHostId) }
+                launch { refreshPermissionCatalog(targetHostId) }
+            }
             if (subagent == null) launch { rememberLastSession(sessionId, open) }
         }
     }
@@ -2503,8 +2638,12 @@ class SessionStore(
         val outcome = archiveOutcomeOf(sessionId, stopActivity, result)
         when (result) {
             is RpcResult.Ok -> {
-                setArchived(result.value.archivedSessionIds)
-                refreshSessions()
+                val hostId = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sessionId)
+                synchronized(lock) {
+                    archived = mergeHostScopedSet(archived, hostId, result.value.archivedSessionIds)
+                    _archivedSessionIds.value = archived
+                }
+                if (hostId != null) refreshSessionsForHost(hostId) else refreshSessions()
             }
             is RpcResult.Err -> if (outcome is ArchiveOutcome.Failed && report) setConnectionError(result.error.message)
         }
@@ -2526,12 +2665,16 @@ class SessionStore(
         )
     }
 
-    /** Pin or unpin one session (harness 0.1.7); the answer is the complete pin set. */
+    /** Pin or unpin one session (harness 0.1.7); merges host-scoped when in multi-host mesh. */
     suspend fun setPinned(sessionId: String, pinned: Boolean) {
         val api = apiOrNull() ?: return
         val result = if (pinned) api.workspacePinSession(sessionId) else api.workspaceUnpinSession(sessionId)
         when (result) {
-            is RpcResult.Ok -> _pinnedSessionIds.value = result.value.pinnedSessionIds
+            is RpcResult.Ok -> {
+                val hostId = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sessionId)
+                val current = _pinnedSessionIds.value.orEmpty()
+                _pinnedSessionIds.value = mergeHostScopedList(current, hostId, result.value.pinnedSessionIds)
+            }
             is RpcResult.Err -> setConnectionError(result.error.message)
         }
     }
@@ -3051,7 +3194,15 @@ class SessionStore(
     suspend fun openSubagentTranscript(childSessionId: String) {
         val sid = currentSessionId.value ?: return
         val api = apiOrNull() ?: return
-        val entry = _subagents.value.firstOrNull { subagentEntryId(it) == childSessionId }
+        val parentHost = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sid)
+        val resolvedChildId = if (parentHost != null && com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(childSessionId) == null) {
+            com.labteto.dshmobile.core.wire.PeerMeshIds.encode(parentHost, childSessionId)
+        } else {
+            childSessionId
+        }
+        val entry = _subagents.value.firstOrNull { subagentEntryId(it) == resolvedChildId }
+            ?: _subagents.value.firstOrNull { subagentEntryId(it) == childSessionId }
+        val effectiveChildId = entry?.let(::subagentEntryId) ?: resolvedChildId
         val mode = when (entry) {
             is SubagentListEntry.ChildOneShot -> "one-shot"
             is SubagentListEntry.ChildContinuable -> "continuable"
@@ -3060,7 +3211,7 @@ class SessionStore(
         _subagentMode.value = mode
         if (mode == null) {
             _subagentConversation.value = null
-            log("subagent $childSessionId has no readable transcript mode")
+            log("subagent $effectiveChildId has no readable transcript mode")
             return
         }
         childFollowJob?.cancel()
@@ -3068,7 +3219,7 @@ class SessionStore(
         val host = activeHostKey ?: return
         val mux = muxForHost(host) ?: return
         val request = SessionFollowRequest(
-            address = SessionAddress.Subagent(parentSessionId = sid, childSessionId = childSessionId, mode = mode),
+            address = SessionAddress.Subagent(parentSessionId = sid, childSessionId = effectiveChildId, mode = mode),
             maxMessages = HISTORY_PAGE_SIZE, assistantStream = true,
         )
         childFollowJob = scope.launch {
@@ -3096,7 +3247,7 @@ class SessionStore(
                         is SessionFollowFrame.AssistantStream -> live.accept(frame.frame)
                         null -> Unit
                     }
-                    _subagentConversation.value = EventFold(childSessionId).fold(events.sortedBy { it.seq }, live.transientEnvelopes()).copy(hasMore = hasMore)
+                    _subagentConversation.value = EventFold(effectiveChildId).fold(events.sortedBy { it.seq }, live.transientEnvelopes()).copy(hasMore = hasMore)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) { setConnectionError(failure.message) }
@@ -3207,10 +3358,13 @@ class SessionStore(
      */
     suspend fun moveWorkspace(workspaceId: String, beforeWorkspaceId: String?): MoveOutcome {
         val api = apiOrNull() ?: return MoveOutcome.Failed(null)
+        val hostId = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(workspaceId)
+        var effectiveAnchor: String? = null
         // The block's value, for the reason given in [moveSession].
         val epoch: Int = synchronized(lock) {
             val base = pendingWorkspaceOrder ?: _workspaces.value.map { it.workspaceId }
-            val next = moveBefore(base, workspaceId, beforeWorkspaceId)
+            effectiveAnchor = convergeWorkspaceAnchor(base, workspaceId, beforeWorkspaceId)
+            val next = moveBefore(base, workspaceId, effectiveAnchor)
             if (next == base) return MoveOutcome.Unchanged
             pendingWorkspaceOrder = next
             movesInFlight[WORKSPACE_ORDER_KEY] = (movesInFlight[WORKSPACE_ORDER_KEY] ?: 0) + 1
@@ -3221,10 +3375,11 @@ class SessionStore(
         return scope.async {
             moveMutex.withLock {
                 if (epoch != moveEpoch) return@withLock MoveOutcome.Superseded
-                when (val r = api.workspaceInsertBefore(WorkspaceInsertBeforeRequest(workspaceId, beforeWorkspaceId))) {
+                when (val r = api.workspaceInsertBefore(WorkspaceInsertBeforeRequest(workspaceId, effectiveAnchor))) {
                     is RpcResult.Ok -> synchronized(lock) {
+                        val merged = mergeHostScopedList(workspaceOrder.toList(), hostId, r.value.workspaceIds)
                         workspaceOrder.clear()
-                        workspaceOrder.addAll(r.value.workspaceIds)
+                        workspaceOrder.addAll(merged)
                         settleMoveLocked(WORKSPACE_ORDER_KEY)
                         MoveOutcome.Moved
                     }
@@ -3436,11 +3591,21 @@ class SessionStore(
         }
     }
 
-    /** Reload the agent-preset roster (host-scoped, so it survives session switches). */
-    suspend fun refreshAgentPresets() {
+    /** Reload the agent-preset roster (host-scoped, cached per peer). */
+    suspend fun refreshAgentPresets(targetHostId: String? = _activeHostId.value) {
         val api = apiOrNull() ?: return
-        when (val r = api.agentPresetList()) {
-            is RpcResult.Ok -> _agentPresets.value = r.value
+        val scopedApi = if (!targetHostId.isNullOrBlank()) api.forPeer(targetHostId) else api
+        when (val r = scopedApi.agentPresetList()) {
+            is RpcResult.Ok -> {
+                if (!targetHostId.isNullOrBlank()) {
+                    synchronized(lock) {
+                        hostCatalogCache.getOrPut(targetHostId) { HostCatalogSnapshot() }.agentPresets = r.value
+                    }
+                }
+                if (targetHostId.isNullOrBlank() || targetHostId == _activeHostId.value) {
+                    _agentPresets.value = r.value
+                }
+            }
             is RpcResult.Err -> log("agentPreset.list unavailable (${r.error.code}): ${r.error.message}")
         }
     }
@@ -3501,10 +3666,13 @@ class SessionStore(
 
     private suspend fun loadModels(sessionId: String) {
         val api = apiOrNull() ?: return
-        // Host-scoped now, not session-scoped: `session/modelCatalog` describes the generation's
-        // routable models, and the session's own current selection comes from its projections.
-        when (val r = api.sessionModelCatalog()) {
+        val targetHostId = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sessionId)
+        val scopedApi = if (!targetHostId.isNullOrBlank()) api.forPeer(targetHostId) else api
+        when (val r = scopedApi.sessionModelCatalog()) {
             is RpcResult.Ok -> synchronized(lock) {
+                if (!targetHostId.isNullOrBlank()) {
+                    hostCatalogCache.getOrPut(targetHostId) { HostCatalogSnapshot() }.modelCatalog = r.value
+                }
                 if (currentId == sessionId) _models.value = r.value
             }
             is RpcResult.Err -> setConnectionError(r.error.message)
@@ -3587,17 +3755,22 @@ class SessionStore(
      */
     val commandAttachmentsSupported: Boolean get() = connection.connectedApi != null
 
-    suspend fun refreshPermissionCatalog() {
+    suspend fun refreshPermissionCatalog(targetHostId: String? = _activeHostId.value) {
         val epoch = ++permissionCatalogEpoch
         val key = activeHostKey
         val api = apiForHost(key) ?: return
-        // Not cleared before the read. Blanking first made the permission chip lose its options for
-        // the length of a round trip on every baseline, which reads as the chip breaking rather
-        // than as a refresh. The epoch and host guards below already stop a slow answer from
-        // overwriting a newer host's catalog, which is what the clear was standing in for.
-        val result = api.permissionCatalog()
-        if (epoch == permissionCatalogEpoch && key == activeHostKey) {
-            permissionCatalog.value = (result as? RpcResult.Ok)?.value
+        val scopedApi = if (!targetHostId.isNullOrBlank()) api.forPeer(targetHostId) else api
+        val result = scopedApi.permissionCatalog()
+        val value = (result as? RpcResult.Ok)?.value
+        if (value != null && !targetHostId.isNullOrBlank()) {
+            synchronized(lock) {
+                hostCatalogCache.getOrPut(targetHostId) { HostCatalogSnapshot() }.permissionCatalog = value
+            }
+        }
+        if (epoch == permissionCatalogEpoch && key == activeHostKey &&
+            (targetHostId.isNullOrBlank() || targetHostId == _activeHostId.value)
+        ) {
+            permissionCatalog.value = value
         }
     }
 
@@ -3606,7 +3779,15 @@ class SessionStore(
         val result = apiForHost(key)?.workspaceUnarchiveSession(sessionId) ?: return false
         if (key != activeHostKey) return false
         return when (result) {
-            is RpcResult.Ok -> { setArchived(result.value.archivedSessionIds); refreshSessions(); true }
+            is RpcResult.Ok -> {
+                val hostId = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sessionId)
+                synchronized(lock) {
+                    archived = mergeHostScopedSet(archived, hostId, result.value.archivedSessionIds)
+                    _archivedSessionIds.value = archived
+                }
+                if (hostId != null) refreshSessionsForHost(hostId) else refreshSessions()
+                true
+            }
             is RpcResult.Err -> { setConnectionError(result.error.message); false }
         }
     }
@@ -3622,6 +3803,70 @@ class SessionStore(
     }
 
     private companion object {
+        /**
+         * Replaces only entries belonging to [hostId], preserving all other peers' IDs.
+         * When [hostId] is null (single-host mode), returns [nextForHost] wholesale.
+         */
+        internal fun mergeHostScopedSet(
+            current: Set<String>,
+            hostId: String?,
+            nextForHost: Collection<String>,
+        ): Set<String> {
+            if (hostId == null) return nextForHost.toSet()
+            val out = LinkedHashSet<String>(current.size + nextForHost.size)
+            for (id in current) {
+                if (com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(id) != hostId) out.add(id)
+            }
+            out.addAll(nextForHost)
+            return out
+        }
+
+        /**
+         * Ordered host-scoped replacement: preserves non-[hostId] entries in place and splices
+         * [nextForHost] in the order returned by that host. When [hostId] is null, returns wholesale.
+         */
+        internal fun mergeHostScopedList(
+            current: List<String>,
+            hostId: String?,
+            nextForHost: List<String>,
+        ): List<String> {
+            if (hostId == null) return nextForHost
+            val firstIdx = current.indexOfFirst { com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(it) == hostId }
+            val others = current.filter { com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(it) != hostId }
+            if (firstIdx < 0) return nextForHost + others
+            val insertAt = current.subList(0, firstIdx).count {
+                com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(it) != hostId
+            }
+            return buildList(others.size + nextForHost.size) {
+                addAll(others.subList(0, insertAt))
+                addAll(nextForHost)
+                addAll(others.subList(insertAt, others.size))
+            }
+        }
+
+        /**
+         * Ensures `beforeWorkspaceId` belongs to the same host as `workspaceId`; if a drag lands
+         * before a foreign-host workspace, converges to the next same-host workspace (or null = end).
+         */
+        internal fun convergeWorkspaceAnchor(
+            order: List<String>,
+            workspaceId: String,
+            beforeWorkspaceId: String?,
+        ): String? {
+            if (beforeWorkspaceId == null) return null
+            val hostId = com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(workspaceId) ?: return beforeWorkspaceId
+            if (com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(beforeWorkspaceId) == hostId) return beforeWorkspaceId
+            val dropIdx = order.indexOf(beforeWorkspaceId)
+            if (dropIdx < 0) return null
+            for (i in dropIdx until order.size) {
+                val cand = order[i]
+                if (cand != workspaceId && com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(cand) == hostId) {
+                    return cand
+                }
+            }
+            return null
+        }
+
         /**
          * The host's refusal of a prompt's or command's attachments (harness 0.1.3; it was
          * `attachment-error` through 0.1.2). Every business code is namespaced now.

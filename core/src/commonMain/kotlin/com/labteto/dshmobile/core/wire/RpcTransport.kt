@@ -85,3 +85,30 @@ interface RpcTransport {
         onProgress: ((sent: Long) -> Unit)? = null,
     ): RpcHttpResponse
 }
+
+/**
+ * Pins every unary RPC, download, and upload to one explicit peer [hostId] via [PeerTargetHost],
+ * even when invoked from internal controller coroutines launched outside the caller's context.
+ */
+class ScopedRpcTransport(
+    private val delegate: RpcTransport,
+    private val hostId: String,
+) : RpcTransport {
+    override suspend fun post(path: String, body: String): RpcHttpResponse =
+        kotlinx.coroutines.withContext(PeerTargetHost(hostId)) { delegate.post(path, body) }
+
+    override suspend fun <T> download(
+        path: String,
+        consume: (contentType: String?, contentDisposition: String?, body: Source) -> T,
+    ): T = kotlinx.coroutines.withContext(PeerTargetHost(hostId)) { delegate.download(path, consume) }
+
+    override suspend fun upload(
+        path: String,
+        contentType: String,
+        contentLength: Long,
+        body: Source,
+        onProgress: ((sent: Long) -> Unit)?,
+    ): RpcHttpResponse = kotlinx.coroutines.withContext(PeerTargetHost(hostId)) {
+        delegate.upload(path, contentType, contentLength, body, onProgress)
+    }
+}

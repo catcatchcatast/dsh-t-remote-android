@@ -14,6 +14,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -107,5 +108,18 @@ object AppModule {
         peerMeshManager: com.labteto.dshmobile.tailnet.PeerMeshManager,
     ): SessionStore = SessionStore(AndroidStorePlatform(context), connection, hostsStore).also { store ->
         peerMeshManager.bindActiveHostProvider { store.activeHostId.value }
+        store.bindNudgeOfflinePeers { peerMeshManager.nudgeOfflinePeers() }
+        val bridgeScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        )
+        bridgeScope.launch {
+            peerMeshManager.peerConnectedEvents.collect { hostId -> store.onPeerBecameOnline(hostId) }
+        }
+        bridgeScope.launch {
+            peerMeshManager.peerOfflineEvents.collect { hostId -> store.onPeerOffline(hostId) }
+        }
+        bridgeScope.launch {
+            peerMeshManager.peerHomes.collect { homes -> store.updatePeerHomes(homes) }
+        }
     }
 }

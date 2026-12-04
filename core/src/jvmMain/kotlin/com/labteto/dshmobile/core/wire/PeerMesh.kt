@@ -12,18 +12,22 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.Source
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -54,7 +58,12 @@ class PeerMeshRpcTransport(
     readTimeoutMs: Long = 30_000L,
     private val peerClientIds: () -> Map<String, String> = { emptyMap() },
     private val peerOnlineCheck: (String) -> Boolean = { true },
+    private val peerStateCheck: (String) -> PeerConnectionState = { id ->
+        if (peerOnlineCheck(id)) PeerConnectionState.CONNECTED else PeerConnectionState.OFFLINE
+    },
     private val activeHostProvider: () -> String? = { null },
+    private val perPeerFanOutTimeoutMs: Long = 4_000L,
+    private val onEventResultSent: (hostId: String, taggedEventId: String) -> Unit = { _, _ -> },
     transportFactory: ((PeerEndpoint) -> RpcTransport)? = null,
 ) : RpcTransport {
 
@@ -72,35 +81,68 @@ class PeerMeshRpcTransport(
     private val peerOrder: List<PeerEndpoint> = peers
 
     private fun primaryPeer(): PeerEndpoint =
-        peerOrder.firstOrNull { peerOnlineCheck(it.id) }
+        peerOrder.firstOrNull { peerStateCheck(it.id) == PeerConnectionState.CONNECTED }
+            ?: peerOrder.firstOrNull { peerStateCheck(it.id) == PeerConnectionState.CONNECTING }
             ?: peerOrder.firstOrNull()
             ?: throw RpcTransportException(0, "No peer hosts configured")
 
     private fun resolveContextualPeer(explicitHostId: String?): PeerEndpoint {
         if (!explicitHostId.isNullOrBlank()) {
-            return peerOrder.firstOrNull { it.id == explicitHostId }
+            val peer = peerOrder.firstOrNull { it.id == explicitHostId }
                 ?: throw RpcTransportException(502, "Unknown remote host: $explicitHostId")
+            if (peerStateCheck(peer.id) == PeerConnectionState.OFFLINE) {
+                throw RpcTransportException(503, "${peer.label} 已离线")
+            }
+            return peer
         }
         val activeId = activeHostProvider()
         if (!activeId.isNullOrBlank()) {
-            val activePeer = peerOrder.firstOrNull { it.id == activeId && peerOnlineCheck(it.id) }
-            if (activePeer != null) return activePeer
+            val activePeer = peerOrder.firstOrNull { it.id == activeId }
+            if (activePeer != null) {
+                if (peerStateCheck(activePeer.id) == PeerConnectionState.OFFLINE) {
+                    throw RpcTransportException(503, "${activePeer.label} 已离线")
+                }
+                return activePeer
+            }
         }
         return primaryPeer()
     }
 
     override suspend fun post(path: String, body: String): RpcHttpResponse {
-        if (path == "/api/session/list") return fanOutSessionList(path, body)
+        val ctxHost = coroutineContext[PeerTargetHost]?.hostId
+        if (ctxHost.isNullOrBlank()) {
+            when (path) {
+                "/api/session/list" -> return fanOutSessionList(path, body)
+                "/api/session/search" -> return fanOutSessionSearch(path, body)
+                "/api/schedule/catalog" -> return fanOutScheduleCatalog(path, body)
+                "/api/schedule/list" -> return fanOutScheduleList(path, body)
+            }
+        }
 
         val parsed = runCatching { WireJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
         val isEventResult = path == "/api/\$events/result"
-        val idHost = PeerMeshIds.extractHostId(parsed, includeRequestId = isEventResult)
-        val ctxHost = coroutineContext[PeerTargetHost]?.hostId
+        val isSchedule = path.startsWith("/api/schedule/")
+        val idHost = if (isSchedule) {
+            PeerMeshIds.extractScheduleHostId(parsed)
+        } else {
+            PeerMeshIds.extractHostId(parsed, includeRequestId = isEventResult)
+        }
         val targetPeer = resolveContextualPeer(idHost ?: ctxHost)
         val transport = transports.getValue(targetPeer.id)
 
+        val taggedEventId = if (isEventResult) {
+            val args = (parsed?.get("payload") as? JsonObject)?.get("args") as? JsonObject
+            (args?.get("eventId") as? JsonPrimitive)?.contentOrNull
+        } else {
+            null
+        }
+
         val outboundBody = if (parsed != null) {
-            var rewritten = PeerMeshIds.stripHostIds(parsed, targetPeer.id, includeRequestId = isEventResult)
+            var rewritten: JsonElement = if (isSchedule) {
+                PeerMeshIds.stripScheduleIds(parsed, targetPeer.id)
+            } else {
+                PeerMeshIds.stripHostIds(parsed, targetPeer.id, includeRequestId = isEventResult)
+            }
             if (isEventResult) {
                 val realClientId = peerClientIds()[targetPeer.id]
                 if (!realClientId.isNullOrBlank()) {
@@ -113,30 +155,57 @@ class PeerMeshRpcTransport(
         }
 
         val resp = transport.post(path, outboundBody)
+        if (isEventResult && !taggedEventId.isNullOrBlank()) {
+            onEventResultSent(targetPeer.id, taggedEventId)
+        }
         if (resp.multipart != null || resp.body.isBlank()) return resp
 
         val respJson = runCatching { WireJson.parseToJsonElement(resp.body) as? JsonObject }.getOrNull()
             ?: return resp
         val resultObj = respJson["result"] as? JsonObject ?: return resp
         val valueEl = resultObj["value"] ?: return resp
-        val taggedValue = PeerMeshIds.attachHostIds(valueEl, targetPeer.id)
+        var taggedValue = PeerMeshIds.attachHostIds(valueEl, targetPeer.id)
+        if (path == "/api/subagents/list") {
+            taggedValue = PeerMeshIds.tagSubagentEntries(taggedValue, targetPeer.id)
+        } else if (isSchedule) {
+            taggedValue = PeerMeshIds.tagScheduleValue(path, taggedValue, targetPeer.id)
+        } else if (path == "/api/session/list" && taggedValue is JsonObject) {
+            taggedValue = JsonObject(
+                taggedValue + ("meshRespondedHosts" to JsonArray(listOf(JsonPrimitive(targetPeer.id)))),
+            )
+        }
         val taggedResult = JsonObject(resultObj + ("value" to taggedValue))
         val taggedResp = JsonObject(respJson + ("result" to taggedResult))
         return resp.copy(body = WireJson.encodeToString(JsonElement.serializer(), taggedResp))
     }
 
-    private suspend fun fanOutSessionList(path: String, body: String): RpcHttpResponse = coroutineScope {
-        val parsedReq = runCatching { WireJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
-        val rpcId = parsedReq?.get("rpcId")?.jsonPrimitive?.contentOrNull ?: "mesh-session-list"
+    private fun fanOutTargets(): List<PeerEndpoint> {
+        val connected = peerOrder.filter { peerStateCheck(it.id) == PeerConnectionState.CONNECTED }
+        return if (connected.isNotEmpty()) connected else peerOrder
+    }
 
-        val results = peerOrder.map { peer ->
+    private suspend fun fanOutPeers(
+        path: String,
+        body: String,
+    ): List<Pair<PeerEndpoint, Result<RpcHttpResponse>>> = coroutineScope {
+        fanOutTargets().map { peer ->
             async {
-                peer to runCatching { transports.getValue(peer.id).post(path, body) }
+                peer to runCatching {
+                    withTimeoutOrNull(perPeerFanOutTimeoutMs) {
+                        transports.getValue(peer.id).post(path, body)
+                    } ?: throw RpcTransportException(504, "${peer.label} timeout")
+                }
             }
         }.awaitAll()
+    }
+
+    private suspend fun fanOutSessionList(path: String, body: String): RpcHttpResponse {
+        val parsedReq = runCatching { WireJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        val rpcId = parsedReq?.get("rpcId")?.jsonPrimitive?.contentOrNull ?: "mesh-session-list"
+        val results = fanOutPeers(path, body)
 
         val mergedItems = mutableListOf<JsonObject>()
-        var succeeded = 0
+        val respondedHosts = mutableListOf<String>()
         var lastError: Throwable? = null
         for ((peer, outcome) in results) {
             val resp = outcome.getOrElse { err ->
@@ -146,7 +215,7 @@ class PeerMeshRpcTransport(
             val root = runCatching { WireJson.parseToJsonElement(resp.body) as? JsonObject }.getOrNull() ?: continue
             val result = root["result"] as? JsonObject ?: continue
             if (result["ok"]?.jsonPrimitive?.contentOrNull != "true") continue
-            succeeded++
+            respondedHosts += peer.id
             val value = result["value"] as? JsonObject ?: continue
             val items = value["items"] as? JsonArray ?: continue
             for (item in items) {
@@ -154,7 +223,7 @@ class PeerMeshRpcTransport(
                 mergedItems += PeerMeshIds.attachHostIds(obj, peer.id) as JsonObject
             }
         }
-        if (succeeded == 0 && lastError != null) {
+        if (respondedHosts.isEmpty() && lastError != null) {
             throw (lastError as? RpcTransportException)
                 ?: RpcTransportException(0, "All peer hosts unreachable: ${lastError?.message}", lastError)
         }
@@ -166,10 +235,160 @@ class PeerMeshRpcTransport(
                 put("ok", true)
                 put("value", buildJsonObject {
                     put("items", JsonArray(mergedItems))
+                    put("meshRespondedHosts", JsonArray(respondedHosts.map(::JsonPrimitive)))
                 })
             })
         }
-        RpcHttpResponse(200, WireJson.encodeToString(JsonElement.serializer(), envelope), "application/json")
+        return RpcHttpResponse(200, WireJson.encodeToString(JsonElement.serializer(), envelope), "application/json")
+    }
+
+    private suspend fun fanOutSessionSearch(path: String, body: String): RpcHttpResponse {
+        val parsedReq = runCatching { WireJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        val rpcId = parsedReq?.get("rpcId")?.jsonPrimitive?.contentOrNull ?: "mesh-session-search"
+        val results = fanOutPeers(path, body)
+
+        val seen = LinkedHashSet<String>()
+        val mergedItems = mutableListOf<JsonObject>()
+        var hasMore = false
+        var succeeded = 0
+        var lastErrorResponse: RpcHttpResponse? = null
+        var lastError: Throwable? = null
+        for ((peer, outcome) in results) {
+            val resp = outcome.getOrElse { err ->
+                lastError = err
+                continue
+            }
+            val root = runCatching { WireJson.parseToJsonElement(resp.body) as? JsonObject }.getOrNull() ?: continue
+            val result = root["result"] as? JsonObject ?: continue
+            if (result["ok"]?.jsonPrimitive?.contentOrNull != "true") {
+                lastErrorResponse = resp
+                continue
+            }
+            succeeded++
+            val value = result["value"] as? JsonObject ?: continue
+            if (value["hasMore"]?.jsonPrimitive?.booleanOrNull == true) hasMore = true
+            val items = value["items"] as? JsonArray ?: continue
+            for (item in items) {
+                val obj = item as? JsonObject ?: continue
+                val tagged = PeerMeshIds.attachHostIds(obj, peer.id) as JsonObject
+                val sid = tagged["sessionId"]?.jsonPrimitive?.contentOrNull
+                if (sid == null || seen.add(sid)) mergedItems += tagged
+            }
+        }
+        if (succeeded == 0) {
+            if (lastErrorResponse != null) return lastErrorResponse
+            if (lastError != null) {
+                throw (lastError as? RpcTransportException)
+                    ?: RpcTransportException(0, "Search failed on all peers: ${lastError?.message}", lastError)
+            }
+        }
+        val envelope = buildJsonObject {
+            put("type", "server-response")
+            put("rpcId", rpcId)
+            put("result", buildJsonObject {
+                put("ok", true)
+                put("value", buildJsonObject {
+                    put("items", JsonArray(mergedItems))
+                    put("hasMore", JsonPrimitive(hasMore))
+                })
+            })
+        }
+        return RpcHttpResponse(200, WireJson.encodeToString(JsonElement.serializer(), envelope), "application/json")
+    }
+
+    private suspend fun fanOutScheduleCatalog(path: String, body: String): RpcHttpResponse {
+        val parsedReq = runCatching { WireJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        val rpcId = parsedReq?.get("rpcId")?.jsonPrimitive?.contentOrNull ?: "mesh-schedule-catalog"
+        val results = fanOutPeers(path, body)
+
+        val merged = mutableListOf<JsonElement>()
+        var succeeded = 0
+        var lastErrorResponse: RpcHttpResponse? = null
+        var lastError: Throwable? = null
+        for ((peer, outcome) in results) {
+            val resp = outcome.getOrElse { err ->
+                lastError = err
+                continue
+            }
+            val root = runCatching { WireJson.parseToJsonElement(resp.body) as? JsonObject }.getOrNull() ?: continue
+            val result = root["result"] as? JsonObject ?: continue
+            if (result["ok"]?.jsonPrimitive?.contentOrNull != "true") {
+                lastErrorResponse = resp
+                continue
+            }
+            succeeded++
+            val value = result["value"] as? JsonArray ?: continue
+            val tagged = PeerMeshIds.tagScheduleValue(path, PeerMeshIds.attachHostIds(value, peer.id), peer.id) as JsonArray
+            merged.addAll(tagged)
+        }
+        if (succeeded == 0) {
+            if (lastErrorResponse != null) return lastErrorResponse
+            if (lastError != null) {
+                throw (lastError as? RpcTransportException)
+                    ?: RpcTransportException(0, "Schedule catalog failed on all peers: ${lastError?.message}", lastError)
+            }
+        }
+        val envelope = buildJsonObject {
+            put("type", "server-response")
+            put("rpcId", rpcId)
+            put("result", buildJsonObject {
+                put("ok", true)
+                put("value", JsonArray(merged))
+            })
+        }
+        return RpcHttpResponse(200, WireJson.encodeToString(JsonElement.serializer(), envelope), "application/json")
+    }
+
+    private suspend fun fanOutScheduleList(path: String, body: String): RpcHttpResponse {
+        val parsedReq = runCatching { WireJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        val rpcId = parsedReq?.get("rpcId")?.jsonPrimitive?.contentOrNull ?: "mesh-schedule-list"
+        val results = fanOutPeers(path, body)
+
+        val mergedItems = mutableListOf<JsonElement>()
+        var shownTotal = 0
+        var totalAll = 0
+        var succeeded = 0
+        var lastErrorResponse: RpcHttpResponse? = null
+        var lastError: Throwable? = null
+        for ((peer, outcome) in results) {
+            val resp = outcome.getOrElse { err ->
+                lastError = err
+                continue
+            }
+            val root = runCatching { WireJson.parseToJsonElement(resp.body) as? JsonObject }.getOrNull() ?: continue
+            val result = root["result"] as? JsonObject ?: continue
+            if (result["ok"]?.jsonPrimitive?.contentOrNull != "true") {
+                lastErrorResponse = resp
+                continue
+            }
+            succeeded++
+            val value = result["value"] as? JsonObject ?: continue
+            val taggedObj = PeerMeshIds.tagScheduleValue(path, PeerMeshIds.attachHostIds(value, peer.id), peer.id) as JsonObject
+            val items = taggedObj["items"] as? JsonArray
+            if (items != null) mergedItems.addAll(items)
+            shownTotal += taggedObj["shown"]?.jsonPrimitive?.intOrNull ?: (items?.size ?: 0)
+            totalAll += taggedObj["total"]?.jsonPrimitive?.intOrNull ?: (items?.size ?: 0)
+        }
+        if (succeeded == 0) {
+            if (lastErrorResponse != null) return lastErrorResponse
+            if (lastError != null) {
+                throw (lastError as? RpcTransportException)
+                    ?: RpcTransportException(0, "Schedule list failed on all peers: ${lastError?.message}", lastError)
+            }
+        }
+        val envelope = buildJsonObject {
+            put("type", "server-response")
+            put("rpcId", rpcId)
+            put("result", buildJsonObject {
+                put("ok", true)
+                put("value", buildJsonObject {
+                    put("items", JsonArray(mergedItems))
+                    put("shown", JsonPrimitive(shownTotal))
+                    put("total", JsonPrimitive(totalAll))
+                })
+            })
+        }
+        return RpcHttpResponse(200, WireJson.encodeToString(JsonElement.serializer(), envelope), "application/json")
     }
 
     override suspend fun <T> download(
@@ -250,6 +469,7 @@ class PeerMeshMuxSocket(
     private val onPeerStateChange: (hostId: String, state: PeerConnectionState) -> Unit = { _, _ -> },
     private val onPeerClientId: (hostId: String, clientId: String) -> Unit = { _, _ -> },
     private val onPeerHostInfo: (hostId: String, home: String?) -> Unit = { _, _ -> },
+    private val onPeerDisconnected: (hostId: String) -> Unit = {},
     private val activeHostProvider: () -> String? = { null },
     private val socketFactory: ((PeerEndpoint, WsChannelSink) -> MuxSocket)? = null,
 ) : MuxSocket {
@@ -275,10 +495,18 @@ class PeerMeshMuxSocket(
     private var workspaceClientStreamId: String? = null
     @Volatile
     private var workspaceOpenPayload: JsonElement? = null
+    @Volatile
+    private var controlClientStreamId: String? = null
+    @Volatile
+    private var controlOpenPayload: JsonElement? = null
 
     // Per-peer active fan-out stream IDs: peerId -> peerStreamId
     private val eventsPeerStreams = ConcurrentHashMap<String, String>()
     private val workspacePeerStreams = ConcurrentHashMap<String, String>()
+    private val controlPeerStreams = ConcurrentHashMap<String, String>()
+
+    // Active pending waterfall eventIds (tagged with __<peerId>) per peer for disconnect cleanup
+    private val pendingWaterfalls = ConcurrentHashMap<String, MutableSet<String>>()
 
     // Merged workspace snapshot per peer so one peer's baseline never wipes another peer's workspaces
     private class PeerWorkspaceState(
@@ -286,6 +514,7 @@ class PeerMeshMuxSocket(
         val workspaceOrder: MutableList<String> = mutableListOf(),
         val archivedSessionIds: MutableSet<String> = LinkedHashSet(),
         val pinnedSessionIds: MutableSet<String> = LinkedHashSet(),
+        var supportsPinning: Boolean = false,
         var initialized: Boolean = false,
     )
     private val workspaceStates = ConcurrentHashMap<String, PeerWorkspaceState>()
@@ -295,6 +524,23 @@ class PeerMeshMuxSocket(
     private data class DirectRoute(val peerId: String, val peerStreamId: String, val clientStreamId: String)
     private val directByClient = ConcurrentHashMap<String, DirectRoute>()
     private val directByPeerKey = ConcurrentHashMap<String, DirectRoute>() // "$peerId:$peerStreamId"
+
+    /** Removes a waterfall eventId once this client has submitted `$events/result` (hosts do not echo `cancel`). */
+    fun clearPendingWaterfall(hostId: String, taggedEventId: String) {
+        pendingWaterfalls[hostId]?.remove(taggedEventId)
+    }
+
+    /** Immediately retries offline peers without waiting for exponential backoff (e.g., on manual pull-to-refresh). */
+    fun nudgeOfflinePeers() {
+        if (closed.get() || !started.get()) return
+        for (peer in peers) {
+            if (peerStates[peer.id] == PeerConnectionState.OFFLINE) {
+                peerReconnectJobs.remove(peer.id)?.cancel()
+                updatePeerState(peer.id, PeerConnectionState.CONNECTING)
+                connectPeer(peer, attempt = 0)
+            }
+        }
+    }
 
     override fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -323,9 +569,10 @@ class PeerMeshMuxSocket(
                 if (announcedOpen.compareAndSet(false, true)) {
                     sink.onOpen()
                 }
-                // Subscribe this newly-connected peer into active fan-out streams ($events + workspace/follow)
+                // Subscribe this newly-connected peer into active fan-out streams ($events + workspace/follow + session/control)
                 eventsClientStreamId?.let { openEventsOnPeer(peer) }
                 workspaceClientStreamId?.let { openWorkspaceOnPeer(peer) }
+                controlClientStreamId?.let { openControlOnPeer(peer) }
             }
 
             override fun onMessage(text: String) {
@@ -338,6 +585,25 @@ class PeerMeshMuxSocket(
                 peerSockets.remove(peer.id)
                 eventsPeerStreams.remove(peer.id)
                 workspacePeerStreams.remove(peer.id)
+                controlPeerStreams.remove(peer.id)
+                onPeerDisconnected(peer.id)
+
+                // Withdraw any pending approval/question waterfalls owned by this peer
+                val orphanedEvents = pendingWaterfalls.remove(peer.id)?.toList().orEmpty()
+                val evCid = eventsClientStreamId
+                if (evCid != null && orphanedEvents.isNotEmpty()) {
+                    for (evId in orphanedEvents) {
+                        emitToClient(buildJsonObject {
+                            put("type", "item")
+                            put("streamId", evCid)
+                            put("value", buildJsonObject {
+                                put("type", "cancel")
+                                put("eventId", evId)
+                            })
+                        })
+                    }
+                }
+
                 updatePeerState(peer.id, PeerConnectionState.OFFLINE)
 
                 // Fail any direct streams owned by this peer cleanly (other peers stay untouched!)
@@ -425,6 +691,16 @@ class PeerMeshMuxSocket(
                         }
                         true
                     }
+                    "session/control" -> {
+                        controlClientStreamId = clientStreamId
+                        controlOpenPayload = payload
+                        for (peer in peers) {
+                            if (peerStates[peer.id] == PeerConnectionState.CONNECTED) {
+                                openControlOnPeer(peer)
+                            }
+                        }
+                        true
+                    }
                     else -> openDirectStream(clientStreamId, endpoint, payload)
                 }
             }
@@ -442,6 +718,14 @@ class PeerMeshMuxSocket(
                         workspaceClientStreamId = null
                         for ((peerId, pSid) in workspacePeerStreams.entries.toList()) {
                             workspacePeerStreams.remove(peerId)
+                            sendToPeer(peerId, buildJsonObject { put("type", "cancel"); put("streamId", pSid) })
+                        }
+                        true
+                    }
+                    controlClientStreamId -> {
+                        controlClientStreamId = null
+                        for ((peerId, pSid) in controlPeerStreams.entries.toList()) {
+                            controlPeerStreams.remove(peerId)
                             sendToPeer(peerId, buildJsonObject { put("type", "cancel"); put("streamId", pSid) })
                         }
                         true
@@ -493,13 +777,27 @@ class PeerMeshMuxSocket(
         sendToPeer(peer.id, openMsg)
     }
 
+    private fun openControlOnPeer(peer: PeerEndpoint) {
+        if (controlPeerStreams.containsKey(peer.id)) return
+        val pSid = "ctl-${nextPeerStreamId.getAndIncrement()}"
+        controlPeerStreams[peer.id] = pSid
+        val openMsg = buildJsonObject {
+            put("type", "open")
+            put("streamId", pSid)
+            put("endpoint", "session/control")
+            controlOpenPayload?.let { put("payload", it) }
+        }
+        sendToPeer(peer.id, openMsg)
+    }
+
     private fun openDirectStream(clientStreamId: String, endpoint: String, payload: JsonElement?): Boolean {
         val targetHostId = PeerMeshIds.extractHostId(payload)
         val targetPeer = if (targetHostId != null) {
             peers.firstOrNull { it.id == targetHostId }
         } else {
             val activeId = activeHostProvider()
-            peers.firstOrNull { it.id == activeId && peerStates[it.id] == PeerConnectionState.CONNECTED }
+            val configuredActive = activeId?.takeIf { it.isNotBlank() }?.let { aid -> peers.firstOrNull { it.id == aid } }
+            configuredActive
                 ?: peers.firstOrNull { peerStates[it.id] == PeerConnectionState.CONNECTED }
                 ?: peers.firstOrNull()
         }
@@ -562,6 +860,16 @@ class PeerMeshMuxSocket(
                     return
                 }
                 val tagged = PeerMeshIds.tagRemoteEventFrame(frame, peer.id)
+                val taggedEventId = (tagged["eventId"] as? JsonPrimitive)?.contentOrNull
+                if (frameType == "waterfall" && !taggedEventId.isNullOrBlank()) {
+                    val set = pendingWaterfalls.computeIfAbsent(peer.id) {
+                        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+                    }
+                    if (set.size >= 64) set.clear()
+                    set.add(taggedEventId)
+                } else if (frameType == "cancel" && !taggedEventId.isNullOrBlank()) {
+                    pendingWaterfalls[peer.id]?.remove(taggedEventId)
+                }
                 emitToClient(buildJsonObject {
                     put("type", "item")
                     put("streamId", cSid)
@@ -580,7 +888,22 @@ class PeerMeshMuxSocket(
             return
         }
 
-        // 3. Direct 1-to-1 stream
+        // 3. session/control fan-out (zero-cache 1:1 tagged pass-through; Baseline carries hostId)
+        if (controlPeerStreams[peer.id] == peerStreamId) {
+            if (type == "item") {
+                val frame = msg["value"] as? JsonObject ?: return
+                val cSid = controlClientStreamId ?: return
+                val tagged = PeerMeshIds.tagSessionControlFrame(frame, peer.id)
+                emitToClient(buildJsonObject {
+                    put("type", "item")
+                    put("streamId", cSid)
+                    put("value", tagged)
+                })
+            }
+            return
+        }
+
+        // 4. Direct 1-to-1 stream
         val route = directByPeerKey["${peer.id}:$peerStreamId"] ?: return
         when (type) {
             "item" -> {
@@ -609,26 +932,35 @@ class PeerMeshMuxSocket(
         synchronized(workspaceLock) {
             val st = workspaceStates.computeIfAbsent(peer.id) { PeerWorkspaceState() }
             when (frameType) {
-                "baseline" -> {
+                "baseline", "replace" -> {
                     val container = (tagged["value"] as? JsonObject) ?: tagged
                     val itemsArr = (container["workspaces"] as? JsonArray) ?: (container["items"] as? JsonArray)
                     st.workspaces.clear()
                     st.workspaceOrder.clear()
                     st.archivedSessionIds.clear()
                     st.pinnedSessionIds.clear()
+                    val fallbackOrder = mutableListOf<String>()
                     itemsArr?.forEach { item ->
                         val obj = item as? JsonObject ?: return@forEach
                         val wid = obj["workspaceId"]?.jsonPrimitive?.contentOrNull ?: return@forEach
                         st.workspaces[wid] = obj
+                        fallbackOrder.add(wid)
                     }
-                    (container["workspaceIds"] as? JsonArray)?.forEach { id ->
-                        id.jsonPrimitive.contentOrNull?.let(st.workspaceOrder::add)
+                    val orderArr = container["workspaceIds"] as? JsonArray
+                    if (orderArr != null) {
+                        orderArr.forEach { id -> id.jsonPrimitive.contentOrNull?.let(st.workspaceOrder::add) }
+                    } else {
+                        st.workspaceOrder.addAll(fallbackOrder)
                     }
                     (container["archivedSessionIds"] as? JsonArray)?.forEach { id ->
                         id.jsonPrimitive.contentOrNull?.let(st.archivedSessionIds::add)
                     }
-                    (container["pinnedSessionIds"] as? JsonArray)?.forEach { id ->
-                        id.jsonPrimitive.contentOrNull?.let(st.pinnedSessionIds::add)
+                    val pinnedArr = container["pinnedSessionIds"] as? JsonArray
+                    if (pinnedArr != null) {
+                        st.supportsPinning = true
+                        pinnedArr.forEach { id -> id.jsonPrimitive.contentOrNull?.let(st.pinnedSessionIds::add) }
+                    } else {
+                        st.supportsPinning = false
                     }
                     st.initialized = true
                     emitMergedBaseline = true
@@ -663,6 +995,7 @@ class PeerMeshMuxSocket(
                     emitMergedBaseline = true
                 }
                 "pinned", "pins" -> {
+                    st.supportsPinning = true
                     st.pinnedSessionIds.clear()
                     val arr = (tagged["pinnedSessionIds"] as? JsonArray) ?: (tagged["pins"] as? JsonArray)
                     arr?.forEach { id -> id.jsonPrimitive.contentOrNull?.let(st.pinnedSessionIds::add) }
@@ -674,20 +1007,26 @@ class PeerMeshMuxSocket(
                 val allOrder = mutableListOf<String>()
                 val allArchived = mutableListOf<String>()
                 val allPinned = mutableListOf<String>()
+                var anySupportsPinning = false
                 for (p in peers) {
                     val ps = workspaceStates[p.id] ?: continue
                     if (!ps.initialized) continue
                     allItems.addAll(ps.workspaces.values)
                     allOrder.addAll(ps.workspaceOrder)
                     allArchived.addAll(ps.archivedSessionIds)
-                    allPinned.addAll(ps.pinnedSessionIds)
+                    if (ps.supportsPinning) {
+                        anySupportsPinning = true
+                        allPinned.addAll(ps.pinnedSessionIds)
+                    }
                 }
                 val merged = buildJsonObject {
                     put("type", "baseline")
                     put("workspaces", JsonArray(allItems))
                     put("workspaceIds", JsonArray(allOrder.map(::JsonPrimitive)))
                     put("archivedSessionIds", JsonArray(allArchived.map(::JsonPrimitive)))
-                    put("pinnedSessionIds", JsonArray(allPinned.map(::JsonPrimitive)))
+                    if (anySupportsPinning) {
+                        put("pinnedSessionIds", JsonArray(allPinned.map(::JsonPrimitive)))
+                    }
                 }
                 emitToClient(buildJsonObject {
                     put("type", "item")

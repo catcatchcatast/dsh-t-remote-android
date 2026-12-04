@@ -312,8 +312,14 @@ internal fun ScheduleSummary(task: AutomationTask) {
 }
 
 /** New tasks are drafted through the agent; the management API has no create endpoint. */
-internal suspend fun SessionStore.stageFeatureDraft(host: String, text: String, preset: String? = null): Boolean {
-    val api = apiForHost(host) ?: return false
+internal suspend fun SessionStore.stageFeatureDraft(
+    host: String,
+    text: String,
+    preset: String? = null,
+    targetHostId: String? = null,
+): Boolean {
+    val baseApi = apiForHost(host) ?: return false
+    val api = targetHostId?.let { baseApi.forPeer(it) } ?: baseApi
     val id = api.sessionCreate(SessionCreateRequest()).featureValue().sessionId
     if (activeHostKey != host) return false
     if (preset != null) api.agentPresetSelect(id, preset).featureValue()
@@ -331,6 +337,15 @@ internal fun AutomationScreen(sessionId: String? = null, onClose: () -> Unit, on
     LaunchedEffect(available) { if (available == false) onUnsupported() }
     if (available == false) return
     val connection by store.connectionState.collectAsStateWithLifecycle()
+    val peerMeshManager = com.labteto.dshmobile.ui.rememberPeerMeshManager()
+    val hostBadges by peerMeshManager.peerBadges.collectAsStateWithLifecycle()
+    val activeHostId by store.activeHostId.collectAsStateWithLifecycle()
+    val orderedHosts = remember(hostBadges) { orderedHostBadges(hostBadges) }
+    val hostIdsKey = remember(orderedHosts) { orderedHosts.map { it.hostId } }
+    var draftHostPickerOpen by remember { mutableStateOf(false) }
+    var draftTargetHostId by remember(hostIdsKey, activeHostId) {
+        mutableStateOf(defaultTargetHostId(orderedHosts, activeHostId))
+    }
     val host = store.activeHostKey
     val scope = rememberCoroutineScope()
     var tasks by remember(host, sessionId) { mutableStateOf<List<AutomationTask>>(emptyList()) }
@@ -366,8 +381,17 @@ internal fun AutomationScreen(sessionId: String? = null, onClose: () -> Unit, on
                 text = stringResource(R.string.ink_files_new_automation),
                 icon = Icons.Filled.Add,
                 onClick = {
-                    run {
-                        if (host != null && store.stageFeatureDraft(host, newPrompt)) onClose() else error(offline)
+                    val scopedFromSession = PeerMeshIds.hostIdOf(sessionId)
+                    if (scopedFromSession == null && orderedHosts.size > 1) {
+                        draftHostPickerOpen = true
+                    } else {
+                        run {
+                            if (host != null && store.stageFeatureDraft(host, newPrompt, targetHostId = scopedFromSession ?: draftTargetHostId)) {
+                                onClose()
+                            } else {
+                                error(offline)
+                            }
+                        }
                     }
                 },
                 enabled = !busy,
@@ -412,7 +436,45 @@ internal fun AutomationScreen(sessionId: String? = null, onClose: () -> Unit, on
             )
         }
         listModel.tasks.forEach { task ->
-            AutomationCard(task) { selected = task }
+            val taskBadge = resolveHostBadge(task.id, hostBadges)
+                ?: resolveHostBadge(task.sessionIdEffective, hostBadges)
+            AutomationCard(task, hostBadge = taskBadge) { selected = task }
+        }
+    }
+    if (draftHostPickerOpen) {
+        val selectedOffline = draftTargetHostId != null && hostBadges[draftTargetHostId]?.state == PeerConnectionState.OFFLINE
+        DsDialog(
+            title = stringResource(R.string.ink_files_new_automation),
+            onDismiss = { draftHostPickerOpen = false },
+        ) {
+            HostTargetChipBar(
+                hosts = orderedHosts,
+                selectedHostId = draftTargetHostId,
+                onSelect = { draftTargetHostId = it },
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                DsButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { draftHostPickerOpen = false },
+                    variant = DsButtonVariant.Ghost,
+                )
+                Spacer(Modifier.width(DsSpacing.small))
+                DsButton(
+                    text = stringResource(R.string.common_ok),
+                    onClick = {
+                        draftHostPickerOpen = false
+                        run {
+                            if (host != null && store.stageFeatureDraft(host, newPrompt, targetHostId = draftTargetHostId)) {
+                                onClose()
+                            } else {
+                                error(offline)
+                            }
+                        }
+                    },
+                    enabled = !busy && !selectedOffline,
+                    variant = DsButtonVariant.Primary,
+                )
+            }
         }
     }
     selected?.let { task -> key(host, task.sessionIdEffective, task.id) {
@@ -422,7 +484,11 @@ internal fun AutomationScreen(sessionId: String? = null, onClose: () -> Unit, on
 
 /** One scheduled task: the rule, when it next runs, and whether it is live. */
 @Composable
-private fun AutomationCard(task: AutomationTask, onClick: () -> Unit) {
+private fun AutomationCard(
+    task: AutomationTask,
+    hostBadge: HostBadgeInfo? = null,
+    onClick: () -> Unit,
+) {
     val colors = DsTheme.colors
     val formatter = scheduleFormatter()
     val active = task.status == "active"
@@ -452,13 +518,22 @@ private fun AutomationCard(task: AutomationTask, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                     textDecoration = if (!active) TextDecoration.LineThrough else null,
                 )
-                Text(
-                    formatter.frequency(task),
-                    style = DsType.mono12,
-                    color = colors.labelTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        formatter.frequency(task),
+                        style = DsType.mono12,
+                        color = colors.labelTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (hostBadge != null) {
+                        DrawerHostBadge(badge = hostBadge)
+                    }
+                }
             }
             Spacer(Modifier.width(DsSpacing.small))
             DsPill(

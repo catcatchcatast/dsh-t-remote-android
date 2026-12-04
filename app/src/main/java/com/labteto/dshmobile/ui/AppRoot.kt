@@ -282,6 +282,17 @@ fun AppRoot(viewModel: AppViewModel = hiltViewModel()) {
             onClose = com.labteto.dshmobile.ui.screens.runtime.OpenRuntimeControls::done,
         )
 
+        // A session notification was tapped: bring the app back to Main and open the exact target session.
+        val pendingSessionId by com.labteto.dshmobile.notify.PendingSessionLink.sessionId.collectAsStateWithLifecycle()
+        LaunchedEffect(pendingSessionId, connection.phase) {
+            val sid = pendingSessionId ?: return@LaunchedEffect
+            if (connection.phase != ConnectionPhase.CONNECTED) return@LaunchedEffect
+            showSettings = false
+            showPair = false
+            sessionStore.openSession(sid)
+            com.labteto.dshmobile.notify.PendingSessionLink.clear(sid)
+        }
+
         // Models and API keys, over whatever is on screen and across a route change underneath it.
         com.labteto.dshmobile.ui.screens.models.ModelsScreenHost()
 

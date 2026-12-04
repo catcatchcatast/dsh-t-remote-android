@@ -118,13 +118,26 @@ fun HarnessSettingsRow(onOpen: () -> Unit) {
 fun HarnessSettingsScreen(onClose: () -> Unit) {
     val store = LocalSessionStore.current
     val connection by store.connectionState.collectAsStateWithLifecycle()
+    val peerMeshManager = com.labteto.dshmobile.ui.rememberPeerMeshManager()
+    val hostBadges by peerMeshManager.peerBadges.collectAsStateWithLifecycle()
+    val activeHostId by store.activeHostId.collectAsStateWithLifecycle()
+    val orderedHosts = remember(hostBadges) {
+        com.labteto.dshmobile.ui.screens.main.orderedHostBadges(hostBadges)
+    }
+    val hostIdsKey = remember(orderedHosts) { orderedHosts.map { it.hostId } }
+    var selectedPeerHostId by remember(hostIdsKey, activeHostId) {
+        mutableStateOf(com.labteto.dshmobile.ui.screens.main.defaultTargetHostId(orderedHosts, activeHostId))
+    }
     val host = store.activeHostKey
-    val api = store.apiForHost(host)
+    val rawApi = store.apiForHost(host)
+    val api = remember(rawApi, selectedPeerHostId) {
+        rawApi?.let { client -> selectedPeerHostId?.let { client.forPeer(it) } ?: client }
+    }
     val scope = rememberCoroutineScope()
     val cleartext = connection.host?.sendsInClear() == true
-    val hostLabel = connection.host?.displayAddress.orEmpty()
+    val hostLabel = selectedPeerHostId?.let { hostBadges[it]?.label } ?: connection.host?.displayAddress.orEmpty()
     // Keyed on the client too: a reconnect hands out a new one, and the old one's socket is gone.
-    val controller = remember(host, api) {
+    val controller = remember(host, api, selectedPeerHostId) {
         api?.let { HarnessSettingsController(StoreSettingsPort(store, it), scope, cleartext) }
     }
     LaunchedEffect(controller) { controller?.load() }
@@ -132,10 +145,10 @@ fun HarnessSettingsScreen(onClose: () -> Unit) {
     // DeepSeek sign-in is not a settings namespace: its state is the harness's account calls. One controller
     // per harness, not per connection, so a sign-in on screen survives the socket being replaced while the
     // app is in the browser; its port looks the current client up at each call.
-    val accountController = remember(host) {
+    val accountController = remember(host, selectedPeerHostId) {
         host?.let {
             AccountController(
-                StoreAccountPort(store, it), scope,
+                StoreAccountPort(store, it, peerHostId = selectedPeerHostId), scope,
                 // The chat usage card shows this account's balance: have it read again now rather than on its own timer.
                 onSignInChanged = { scope.launch { store.refreshQuota(recheck = true) } },
             )
@@ -206,6 +219,14 @@ fun HarnessSettingsScreen(onClose: () -> Unit) {
             }
         },
     ) {
+        com.labteto.dshmobile.ui.screens.main.HostTargetChipBar(
+            hosts = orderedHosts,
+            selectedHostId = selectedPeerHostId,
+            onSelect = {
+                selectedPeerHostId = it
+                openKey = null
+            },
+        )
         if (controller == null) {
             Notice(stringResource(R.string.common_offline), warning = true)
         } else {

@@ -65,6 +65,7 @@ internal fun ArchivedSessions(store: SessionStore) {
     val sessions by store.sessions.collectAsStateWithLifecycle()
     val archived by store.archivedSessionIds.collectAsStateWithLifecycle()
     val workspaces by store.workspaces.collectAsStateWithLifecycle()
+    val hostBadges by com.labteto.dshmobile.ui.rememberPeerMeshManager().peerBadges.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -121,6 +122,7 @@ internal fun ArchivedSessions(store: SessionStore) {
                 session = row,
                 folder = workspaces.firstOrNull { row.sessionId in it.sessionIds }?.title?.ifBlank { null }
                     ?: row.cwd?.let { basenameOf(it) },
+                hostBadge = resolveHostBadge(row.sessionId, hostBadges),
                 busy = busy == row.sessionId,
                 enabled = busy == null,
                 onRestore = {
@@ -143,6 +145,7 @@ internal fun ArchivedSessions(store: SessionStore) {
 private fun ArchiveRow(
     session: SessionRow,
     folder: String?,
+    hostBadge: com.labteto.dshmobile.core.wire.HostBadgeInfo? = null,
     busy: Boolean,
     enabled: Boolean,
     onRestore: () -> Unit,
@@ -165,16 +168,26 @@ private fun ArchiveRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                listOfNotNull(
-                    relativeTime(session.updatedAt),
-                    folder?.let { technicalDisplay(it) },
-                ).joinToString(" · "),
-                style = DsType.small13,
-                color = colors.labelTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    listOfNotNull(
+                        relativeTime(session.updatedAt),
+                        hostBadge?.label,
+                        folder?.let { technicalDisplay(it) },
+                    ).joinToString(" · "),
+                    style = DsType.small13,
+                    color = colors.labelTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (hostBadge != null) {
+                    HostStatusDot(state = hostBadge.state, size = 6.dp)
+                }
+            }
         }
         // One 48dp slot that holds either the spinner or the button, so the row does not change width
         // while a restore runs. (The button is already 48dp; it needs no second size on top.)

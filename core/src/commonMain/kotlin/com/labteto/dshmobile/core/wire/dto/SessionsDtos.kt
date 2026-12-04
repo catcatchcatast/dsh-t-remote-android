@@ -400,6 +400,8 @@ data class SessionCancelRequest(
 @Serializable
 data class SessionListValue(
     @SerialName("items") val items: List<SessionSummary> = emptyList(),
+    /** Optional list of peer hostIds that answered a mesh fan-out; null in single-host mode. */
+    @SerialName("meshRespondedHosts") val meshRespondedHosts: List<String>? = null,
 )
 
 /** Value of `session.search`. */

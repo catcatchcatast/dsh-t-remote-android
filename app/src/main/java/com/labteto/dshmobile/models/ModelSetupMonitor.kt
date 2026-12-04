@@ -124,13 +124,18 @@ class ModelSetupMonitor @Inject constructor(
         if (ports.isNotEmpty()) scope.launch { ports.forEach { probeBuiltIn(it) } }
     }
 
-    /** The connected harness, when there is one. */
-    fun connectedTarget(): ModelsTarget? {
+    /** The connected harness, when there is one. Optional [peerHostId] pins mesh RPCs to that peer. */
+    fun connectedTarget(peerHostId: String? = null, peerLabel: String? = null): ModelsTarget? {
         val state = connection.state.value
         if (state.phase != ConnectionPhase.CONNECTED) return null
         val host = state.host ?: return null
-        val api = connection.connectedApi ?: return null
-        return ModelsTarget(DshModelsPort(api), cleartext = host.sendsInClear(), hostLabel = host.displayAddress)
+        val baseApi = connection.connectedApi ?: return null
+        val api = peerHostId?.let { baseApi.forPeer(it) } ?: baseApi
+        return ModelsTarget(
+            port = DshModelsPort(api),
+            cleartext = host.sendsInClear(),
+            hostLabel = peerLabel ?: host.displayAddress,
+        )
     }
 
     /**

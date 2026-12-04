@@ -144,11 +144,11 @@ class PeerMeshTest {
         assertEquals("UP:/api/session/uploadFileBinary?sessionId=s-lap&name=a.txt", hits["laptop"]!!.last().first)
         assertTrue(upResp.body.contains("s-up__laptop"))
 
-        // 5. $events/result rewrites clientId + strips requestId suffix
-        mesh.post("/api/\$events/result", """{"type":"client-request","rpcId":"4","method":"${'$'}events/result","payload":{"args":{"clientId":"mesh-client","requestId":"req-9__ubuntu-dell"}}}""")
+        // 5. $events/result rewrites clientId + strips eventId suffix
+        mesh.post("/api/\$events/result", """{"type":"client-request","rpcId":"4","method":"${'$'}events/result","payload":{"args":{"clientId":"mesh-client","eventId":"ev-9__ubuntu-dell"}}}""")
         val evBody = hits["ubuntu-dell"]!!.last().second
         assertTrue(evBody.contains("\"clientId\":\"real-ubu-client-id\""))
-        assertTrue(evBody.contains("\"requestId\":\"req-9\""))
+        assertTrue(evBody.contains("\"eventId\":\"ev-9\""))
     }
 
     @Test
@@ -325,5 +325,283 @@ class PeerMeshTest {
             "ev-1",
             stripped["payload"]!!.jsonObject["args"]!!.jsonObject["eventId"]!!.jsonPrimitive.content,
         )
+        // emit frames carry hostId and do NOT rewrite plugin-manager requestId
+        val pluginLog = WireJson.parseToJsonElement(
+            """{"type":"emit","event":"plugin-manager/install-log","args":[{"requestId":"pm-req-42","chunk":"ok"}]}""",
+        ).jsonObject
+        val taggedPluginLog = PeerMeshIds.tagRemoteEventFrame(pluginLog, "ubuntu-dell")
+        assertEquals("ubuntu-dell", taggedPluginLog["hostId"]!!.jsonPrimitive.content)
+        assertEquals(
+            "pm-req-42",
+            taggedPluginLog["args"]!!.jsonArray[0].jsonObject["requestId"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `PeerMeshIds copy-on-write rewrite tags subagentCatalog, agentTeam members, childId and leaves tasks untouched`() {
+        // Unchanged payload returns the exact same object reference (zero copy)
+        val plain = WireJson.parseToJsonElement("""{"text":"hello","count":3,"nested":{"k":"v"}}""")
+        val rewrittenPlain = PeerMeshIds.attachHostIds(plain, "ubuntu-dell")
+        assertTrue("Copy-on-Write should return identical reference when nothing changes", plain === rewrittenPlain)
+
+        val payload = WireJson.parseToJsonElement(
+            """{
+                "childId":"child-1",
+                "subagentCatalog":{"entries":[{"id":"sub-1","title":"worker"}]},
+                "agentTeam":{
+                    "members":[{"id":"mem-1","name":"coder"}],
+                    "tasks":[{"id":"task-99","title":"not a session"}]
+                }
+            }""",
+        )
+        val tagged = PeerMeshIds.attachHostIds(payload, "ubuntu-dell").jsonObject
+        assertEquals("child-1__ubuntu-dell", tagged["childId"]!!.jsonPrimitive.content)
+        assertEquals(
+            "sub-1__ubuntu-dell",
+            tagged["subagentCatalog"]!!.jsonObject["entries"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "mem-1__ubuntu-dell",
+            tagged["agentTeam"]!!.jsonObject["members"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "task-99",
+            tagged["agentTeam"]!!.jsonObject["tasks"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `tagSessionControlFrame tags baseline map keys, 0_2_2 projection changes, and 0_2_1 legacy projection`() {
+        val baseline = WireJson.parseToJsonElement(
+            """{"type":"baseline","value":{
+                "queues":{"s1":[{"id":"q1"}]},
+                "jobs":{"s1":[{"id":"j1"}]},
+                "projections":{"s1":{"subagentCatalog":{"entries":[{"id":"sub1"}]}}}
+            }}""",
+        ).jsonObject
+        val taggedBase = PeerMeshIds.tagSessionControlFrame(baseline, "home")
+        assertEquals("home", taggedBase["hostId"]!!.jsonPrimitive.content)
+        val value = taggedBase["value"]!!.jsonObject
+        assertTrue("s1__home" in value["queues"]!!.jsonObject)
+        assertTrue("s1__home" in value["jobs"]!!.jsonObject)
+        val projEntry = value["projections"]!!.jsonObject["s1__home"]!!
+            .jsonObject["subagentCatalog"]!!.jsonObject["entries"]!!.jsonArray[0].jsonObject
+        assertEquals("sub1__home", projEntry["id"]!!.jsonPrimitive.content)
+
+        val proj022 = WireJson.parseToJsonElement(
+            """{"type":"projection","sessionId":"s1","changes":[{"key":"subagentCatalog","val":{"entries":[{"id":"sub2"}]}}]}""",
+        ).jsonObject
+        val tagged022 = PeerMeshIds.tagSessionControlFrame(proj022, "home")
+        assertEquals("s1__home", tagged022["sessionId"]!!.jsonPrimitive.content)
+        assertEquals(
+            "sub2__home",
+            tagged022["changes"]!!.jsonArray[0].jsonObject["val"]!!.jsonObject["entries"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content,
+        )
+
+        val proj021 = WireJson.parseToJsonElement(
+            """{"type":"projection","sessionId":"s1","key":"agentTeam","value":{"members":[{"id":"m1"}],"tasks":[{"id":"t1"}]}}""",
+        ).jsonObject
+        val tagged021 = PeerMeshIds.tagSessionControlFrame(proj021, "home")
+        assertEquals(
+            "m1__home",
+            tagged021["value"]!!.jsonObject["members"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "t1",
+            tagged021["value"]!!.jsonObject["tasks"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `PeerMeshIds schedule helpers prioritize args request id and tag catalog arrays`() {
+        val editReq = WireJson.parseToJsonElement(
+            """{"type":"client-request","rpcId":"r1","payload":{"args":{"request":{"id":"sched-1__home","action":"update","patch":{"target":{"sessionId":"s1__laptop"}}}}}}""",
+        ).jsonObject
+        assertEquals("home", PeerMeshIds.extractScheduleHostId(editReq))
+        val stripped = PeerMeshIds.stripScheduleIds(editReq, "home").jsonObject
+        assertEquals(
+            "sched-1",
+            stripped["payload"]!!.jsonObject["args"]!!.jsonObject["request"]!!.jsonObject["id"]!!.jsonPrimitive.content,
+        )
+
+        val catalogArr = WireJson.parseToJsonElement(
+            """[{"id":"sched-1","sessionId":"s1","target":{"kind":"session","sessionId":"s1"}}]""",
+        )
+        val taggedArr = PeerMeshIds.tagScheduleValue("/api/schedule/catalog", catalogArr, "home").jsonArray
+        val first = taggedArr[0].jsonObject
+        assertEquals("sched-1__home", first["id"]!!.jsonPrimitive.content)
+        assertEquals("s1__home", first["sessionId"]!!.jsonPrimitive.content)
+        assertEquals("s1__home", first["target"]!!.jsonObject["sessionId"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `PeerMeshMuxSocket fans out session control, merges replace workspaces, and synthesizes cancel on disconnect`() {
+        val peerSinks = mutableMapOf<String, WsChannelSink>()
+        val peerSent = mutableMapOf<String, CopyOnWriteArrayList<String>>()
+        val received = CopyOnWriteArrayList<String>()
+        val disconnected = CopyOnWriteArrayList<String>()
+
+        val peers = listOf(
+            PeerEndpoint("laptop", "Laptop", "https://laptop.ts.net:58942", "tok"),
+            PeerEndpoint("home", "Home", "https://home.ts.net:58942", "tok"),
+        )
+        val mesh = PeerMeshMuxSocket(
+            peers = peers,
+            client = OkHttpClient(),
+            sink = object : WsChannelSink {
+                override fun onOpen() {}
+                override fun onMessage(text: String) { received.add(text) }
+                override fun onClosed(cause: Throwable?) {}
+            },
+            onPeerDisconnected = { disconnected.add(it) },
+            socketFactory = { peer, sink ->
+                peerSinks[peer.id] = sink
+                val list = peerSent.getOrPut(peer.id) { CopyOnWriteArrayList() }
+                object : MuxSocket {
+                    override fun start() { sink.onOpen() }
+                    override fun send(text: String): Boolean { list.add(text); return true }
+                    override fun close() {}
+                }
+            },
+        )
+        try {
+            mesh.start()
+            // 1. session/control fans out and tags 1:1 with hostId
+            mesh.send("""{"type":"open","streamId":"ctrl-c","endpoint":"session/control","payload":{"args":{}}}""")
+            val lapCtrl = WireJson.parseToJsonElement(peerSent["laptop"]!!.last()).jsonObject["streamId"]!!.jsonPrimitive.content
+            val homeCtrl = WireJson.parseToJsonElement(peerSent["home"]!!.last()).jsonObject["streamId"]!!.jsonPrimitive.content
+            peerSinks["laptop"]!!.onMessage("""{"type":"item","streamId":"$lapCtrl","value":{"type":"baseline","value":{"queues":{"s1":[]},"jobs":{},"projections":{}}}}""")
+            val ctrlMsg = WireJson.parseToJsonElement(received.last()).jsonObject["value"]!!.jsonObject
+            assertEquals("laptop", ctrlMsg["hostId"]!!.jsonPrimitive.content)
+            assertTrue("s1__laptop" in ctrlMsg["value"]!!.jsonObject["queues"]!!.jsonObject)
+
+            // 2. workspace/follow handles "replace" frames and supportsPinning when pinnedSessionIds is empty []
+            mesh.send("""{"type":"open","streamId":"ws-c","endpoint":"workspace/follow","payload":{"args":{}}}""")
+            val lapWs = WireJson.parseToJsonElement(peerSent["laptop"]!!.last()).jsonObject["streamId"]!!.jsonPrimitive.content
+            val homeWs = WireJson.parseToJsonElement(peerSent["home"]!!.last()).jsonObject["streamId"]!!.jsonPrimitive.content
+            peerSinks["laptop"]!!.onMessage("""{"type":"item","streamId":"$lapWs","value":{"type":"replace","workspaces":[{"workspaceId":"w1","title":"A","path":"D:/a","sessionIds":["s1"]}],"archivedSessionIds":[],"pinnedSessionIds":[]}}""")
+            peerSinks["home"]!!.onMessage("""{"type":"item","streamId":"$homeWs","value":{"type":"replace","workspaces":[{"workspaceId":"w2","title":"B","path":"D:/b","sessionIds":["s2"]}],"archivedSessionIds":["s2"],"pinnedSessionIds":[]}}""")
+            val mergedWs = WireJson.parseToJsonElement(received.last()).jsonObject["value"]!!.jsonObject
+            assertEquals(listOf("w1__laptop", "w2__home"), mergedWs["workspaceIds"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertTrue("pinnedSessionIds should be preserved even when empty", mergedWs["pinnedSessionIds"] is JsonArray)
+            assertEquals(listOf("s2__home"), mergedWs["archivedSessionIds"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+            // 3. $events waterfall tracked and synthetically cancelled when peer disconnects
+            mesh.send("""{"type":"open","streamId":"ev-c","endpoint":"${'$'}events","payload":{"args":{}}}""")
+            val homeEv = WireJson.parseToJsonElement(peerSent["home"]!!.last()).jsonObject["streamId"]!!.jsonPrimitive.content
+            peerSinks["home"]!!.onMessage("""{"type":"item","streamId":"$homeEv","value":{"type":"waterfall","eventId":"ev-77","agentId":"s2","event":"approval/request","request":{}}}""")
+            peerSinks["home"]!!.onClosed(null)
+            assertTrue("home" in disconnected)
+            val cancelFrame = received.mapNotNull { runCatching { WireJson.parseToJsonElement(it).jsonObject["value"]?.jsonObject }.getOrNull() }
+                .lastOrNull { it["type"]?.jsonPrimitive?.content == "cancel" }
+            assertEquals("ev-77__home", cancelFrame?.get("eventId")?.jsonPrimitive?.content)
+        } finally {
+            mesh.close()
+        }
+    }
+
+    @Test
+    fun `PeerMeshRpcTransport supports 1-host delta session list, search and schedule fan-out, and OFFLINE fail-fast 503`() = runBlocking {
+        val peerStates = mutableMapOf(
+            "laptop" to PeerConnectionState.CONNECTED,
+            "home" to PeerConnectionState.OFFLINE,
+        )
+        val hitPeers = CopyOnWriteArrayList<String>()
+        val mesh = PeerMeshRpcTransport(
+            peers = listOf(
+                PeerEndpoint("laptop", "Laptop", "https://laptop.ts.net:58942", "tok"),
+                PeerEndpoint("home", "Home", "https://home.ts.net:58942", "tok"),
+            ),
+            client = OkHttpClient(),
+            peerStateCheck = { peerStates[it] ?: PeerConnectionState.OFFLINE },
+            transportFactory = { peer ->
+                object : RpcTransport {
+                    override suspend fun post(path: String, body: String): RpcHttpResponse {
+                        hitPeers.add("${peer.id}:$path")
+                        return when (path) {
+                            "/api/session/list" -> RpcHttpResponse(
+                                200,
+                                """{"type":"server-response","rpcId":"1","result":{"ok":true,"value":{"items":[{"sessionId":"s1","updatedAt":100}]}}}""",
+                                "application/json",
+                            )
+                            "/api/session/search" -> RpcHttpResponse(
+                                200,
+                                """{"type":"server-response","rpcId":"2","result":{"ok":true,"value":{"items":[{"sessionId":"s1","title":"hit"}],"hasMore":false}}}""",
+                                "application/json",
+                            )
+                            "/api/schedule/catalog" -> RpcHttpResponse(
+                                200,
+                                """{"type":"server-response","rpcId":"3","result":{"ok":true,"value":[{"id":"t1","sessionId":"s1","updatedAt":200}]}}""",
+                                "application/json",
+                            )
+                            "/api/subagents/list" -> RpcHttpResponse(
+                                200,
+                                """{"type":"server-response","rpcId":"4","result":{"ok":true,"value":{"entries":[{"id":"sub1","title":"r"}]}}}""",
+                                "application/json",
+                            )
+                            else -> RpcHttpResponse(
+                                200,
+                                """{"type":"server-response","rpcId":"9","result":{"ok":true,"value":{}}}""",
+                                "application/json",
+                            )
+                        }
+                    }
+
+                    override suspend fun <T> download(
+                        path: String,
+                        consume: (contentType: String?, contentDisposition: String?, body: Source) -> T,
+                    ): T = throw UnsupportedOperationException()
+
+                    override suspend fun upload(
+                        path: String,
+                        contentType: String,
+                        contentLength: Long,
+                        body: Source,
+                        onProgress: ((sent: Long) -> Unit)?,
+                    ): RpcHttpResponse = throw UnsupportedOperationException()
+                }
+            },
+        )
+
+        // 1. Fan-out session/list skips OFFLINE home and populates meshRespondedHosts = ["laptop"]
+        val listResp = mesh.post("/api/session/list", """{"type":"client-request","rpcId":"1","payload":{"args":{}}}""")
+        val listVal = WireJson.parseToJsonElement(listResp.body).jsonObject["result"]!!.jsonObject["value"]!!.jsonObject
+        assertEquals(listOf("laptop"), listVal["meshRespondedHosts"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(hitPeers.none { it.startsWith("home:") })
+
+        // 2. Single-host delta session/list via PeerTargetHost
+        peerStates["home"] = PeerConnectionState.CONNECTED
+        hitPeers.clear()
+        val deltaResp = kotlinx.coroutines.withContext(PeerTargetHost("home")) {
+            mesh.post("/api/session/list", """{"type":"client-request","rpcId":"1","payload":{"args":{}}}""")
+        }
+        assertEquals(listOf("home:/api/session/list"), hitPeers.toList())
+        val deltaVal = WireJson.parseToJsonElement(deltaResp.body).jsonObject["result"]!!.jsonObject["value"]!!.jsonObject
+        assertEquals(listOf("home"), deltaVal["meshRespondedHosts"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        // 3. session/search and schedule/catalog fan out to both connected peers and tag IDs
+        val searchResp = mesh.post("/api/session/search", """{"type":"client-request","rpcId":"2","payload":{"args":{"query":"hi"}}}""")
+        val searchItems = WireJson.parseToJsonElement(searchResp.body).jsonObject["result"]!!.jsonObject["value"]!!.jsonObject["items"]!!.jsonArray
+        assertEquals(setOf("s1__laptop", "s1__home"), searchItems.map { it.jsonObject["sessionId"]!!.jsonPrimitive.content }.toSet())
+
+        val catResp = mesh.post("/api/schedule/catalog", """{"type":"client-request","rpcId":"3","payload":{"args":{}}}""")
+        val catItems = WireJson.parseToJsonElement(catResp.body).jsonObject["result"]!!.jsonObject["value"]!!.jsonArray
+        assertEquals(setOf("t1__laptop", "t1__home"), catItems.map { it.jsonObject["id"]!!.jsonPrimitive.content }.toSet())
+
+        // 4. subagents/list tags entries[].id
+        val subResp = mesh.post("/api/subagents/list", """{"type":"client-request","rpcId":"4","payload":{"args":{"sessionId":"s1__laptop"}}}""")
+        val subEntry = WireJson.parseToJsonElement(subResp.body).jsonObject["result"]!!.jsonObject["value"]!!.jsonObject["entries"]!!.jsonArray[0].jsonObject
+        assertEquals("sub1__laptop", subEntry["id"]!!.jsonPrimitive.content)
+
+        // 5. OFFLINE peer fail-fast 503; ScopedRpcTransport pins to specified peer
+        peerStates["home"] = PeerConnectionState.OFFLINE
+        val scoped = ScopedRpcTransport(mesh, "home")
+        var failedStatus = 0
+        try {
+            scoped.post("/api/settings/describe", """{"type":"client-request","rpcId":"5","payload":{"args":{}}}""")
+        } catch (e: RpcTransportException) {
+            failedStatus = e.status
+        }
+        assertEquals(503, failedStatus)
     }
 }

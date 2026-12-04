@@ -191,6 +191,10 @@ fun DetailsPanel(
     val agentPresets by store.agentPresets.collectAsState()
     val currentSubagent by store.currentSubagent.collectAsState()
     val connection by store.connectionState.collectAsStateWithLifecycle()
+    val peerMeshManager = com.labteto.dshmobile.ui.rememberPeerMeshManager()
+    val hostBadges by peerMeshManager.peerBadges.collectAsStateWithLifecycle()
+    val peerHomes by peerMeshManager.peerHomes.collectAsStateWithLifecycle()
+    val peers by peerMeshManager.peers.collectAsStateWithLifecycle()
     val quota by store.quotaStatus.collectAsStateWithLifecycle()
     val quotaSelection by store.modelSelection.collectAsStateWithLifecycle()
     val quotaProvider = store.quotaProvider()
@@ -381,11 +385,17 @@ fun DetailsPanel(
                                     modifier = Modifier.padding(top = DsSpacing.medium),
                                 )
                             } else {
+                                val sessionHostBadge = resolveHostBadge(present.sessionId, hostBadges)
+                                val sessionPeerAddress = sessionHostBadge?.hostId?.let { hid ->
+                                    peers.firstOrNull { it.id == hid }?.baseUrl
+                                }
+                                val sessionPeerHome = sessionHostBadge?.hostId?.let { peerHomes[it] }
                                 SessionCard(
                                     session = present,
                                     models = models,
                                     presets = agentPresets,
                                     host = connection.host,
+                                    hostBadge = sessionHostBadge,
                                     subagentChild = subagentChild,
                                     forkBusy = forkBusy,
                                     exportBusy = exportBusy,
@@ -513,7 +523,14 @@ fun DetailsPanel(
                                 }
 
                                 PanelSection(stringResource(R.string.details_section_host))
-                                HostCard(hostInfo, connection.host, models)
+                                HostCard(
+                                    hostInfo = hostInfo,
+                                    host = connection.host,
+                                    models = models,
+                                    hostBadge = sessionHostBadge,
+                                    peerAddress = sessionPeerAddress,
+                                    peerHome = sessionPeerHome,
+                                )
                                 if (automationAvailable != false) {
                                     AutomationsCard(onClick = onOpenAutomations)
                                 }
@@ -749,6 +766,7 @@ private fun SessionCard(
     models: SessionModelsValue?,
     presets: AgentPresetListValue?,
     host: HostConfig?,
+    hostBadge: com.labteto.dshmobile.core.wire.HostBadgeInfo? = null,
     /** A subagent child, whose rename, model and preset writes the host refuses. */
     subagentChild: Boolean = false,
     /** A fork is on its way; the button waits instead of starting a second copy. */
@@ -764,12 +782,13 @@ private fun SessionCard(
     val haptics = rememberDsHaptics()
     var renaming by remember(session.sessionId) { mutableStateOf(false) }
     val modeLabel = when {
+        hostBadge != null -> "Tailnet"
         host == null -> null
         host.isRelay -> stringResource(R.string.connect_mode_relay)
         host.isLoopback -> stringResource(R.string.connect_mode_loopback)
         else -> stringResource(R.string.connect_mode_lan)
     }
-    val address = host?.displayAddress
+    val address = hostBadge?.label ?: host?.displayAddress
     val identityLine = listOfNotNull(modeLabel, address).joinToString(" · ")
     val mascot = when {
         session.running -> MascotState.Working
@@ -1619,8 +1638,21 @@ private fun WorkflowRow(workflows: List<WorkflowView>) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun HostCard(hostInfo: HostDescription?, host: HostConfig?, models: SessionModelsValue?) {
+private fun HostCard(
+    hostInfo: HostDescription?,
+    host: HostConfig?,
+    models: SessionModelsValue?,
+    hostBadge: com.labteto.dshmobile.core.wire.HostBadgeInfo? = null,
+    peerAddress: String? = null,
+    peerHome: String? = null,
+) {
     val colors = DsTheme.colors
+    val displayTitle = hostBadge?.label ?: host?.name ?: stringResource(R.string.details_section_host)
+    val displayAddr = peerAddress
+        ?.removePrefix("https://")?.removePrefix("http://")?.trimEnd('/')
+        ?: hostBadge?.hostId
+        ?: host?.displayAddress
+    val displayHome = peerHome ?: hostInfo?.home
     DsCard(verticalArrangement = Arrangement.spacedBy(DsSpacing.xsmall)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -1630,17 +1662,21 @@ private fun HostCard(hostInfo: HostDescription?, host: HostConfig?, models: Sess
                 tint = colors.labelSecondary,
             )
             Spacer(Modifier.width(DsSpacing.small))
+            if (hostBadge != null) {
+                HostStatusDot(state = hostBadge.state, size = 7.dp)
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
-                host?.name ?: stringResource(R.string.details_section_host),
+                displayTitle,
                 style = DsType.rowTitle,
                 color = colors.labelPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            host?.let {
+            displayAddr?.let {
                 Text(
-                    technicalDisplay(it.displayAddress),
+                    technicalDisplay(it),
                     style = DsType.mono12,
                     color = colors.labelTertiary,
                     maxLines = 1,
@@ -1648,7 +1684,7 @@ private fun HostCard(hostInfo: HostDescription?, host: HostConfig?, models: Sess
                 )
             }
         }
-        hostInfo?.home?.takeIf { it.isNotBlank() }?.let { home ->
+        displayHome?.takeIf { it.isNotBlank() }?.let { home ->
             Text(
                 stringResource(R.string.connect_harness_home, technicalDisplay(home)),
                 style = DsType.mono12,

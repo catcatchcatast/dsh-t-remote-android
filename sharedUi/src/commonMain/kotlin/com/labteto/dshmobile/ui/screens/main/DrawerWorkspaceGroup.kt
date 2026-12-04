@@ -75,7 +75,7 @@ internal fun LazyListScope.workspaceGroups(
         val title = block.workspace?.let { it.title.ifBlank { basename(it.path) } } ?: otherName
         val collapsed = isCollapsed(block.key)
         val heldProject = reorder.groupKey == PROJECTS_GROUP && reorder.draggedId == block.key
-        val badge = resolveHostBadge(block.workspace?.workspaceId ?: passing.firstOrNull()?.sessionId, hostBadges)
+        val badge = if (block.isOther) null else resolveHostBadge(block.workspace?.workspaceId ?: passing.firstOrNull()?.sessionId, hostBadges)
         val workspaceRow = block.workspace
         item(key = projectKey(block.key)) {
             val workspaceBlocks = blocks.filter { !it.isOther }

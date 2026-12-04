@@ -842,6 +842,7 @@ fun SessionDrawer(
                             archivedSorted,
                             key = { _, session -> session.sessionId },
                         ) { index, session ->
+                            val rowBadge = resolveHostBadge(session.sessionId, hostBadges)
                             SessionRowItem(
                                 session = session,
                                 index = index,
@@ -852,6 +853,8 @@ fun SessionDrawer(
                                 archived = true,
                                 onNotice = { toast.second(it) },
                                 pinned = null,
+                                workspaceLabel = workspaceTitleBySessionId[session.sessionId] ?: rowBadge?.label,
+                                hostStatusState = rowBadge?.state,
                                 childCount = 0,
                                 childrenExpanded = false,
                                 onToggleChildren = {},
@@ -906,6 +909,7 @@ fun SessionDrawer(
                             val rowIndex = index++
                             item(key = rowKey(session.sessionId), contentType = "session-row") {
                                 val held = reorder.draggedId == session.sessionId
+                                val otherRowBadge = if (block == null || block.isOther) resolveHostBadge(session.sessionId, hostBadges) else null
                                 SessionRowItem(
                                     session = session,
                                     index = rowIndex,
@@ -921,6 +925,8 @@ fun SessionDrawer(
                                     onNotice = { toast.second(it) },
                                     depth = depth,
                                     pinned = pinnedIdSet?.let { session.sessionId in it },
+                                    workspaceLabel = otherRowBadge?.label,
+                                    hostStatusState = otherRowBadge?.state,
                                     childCount = childrenByParent[session.sessionId].orEmpty().size,
                                     childrenExpanded = isExpanded(session.sessionId),
                                     onToggleChildren = { toggleChildren(session.sessionId) },
@@ -1194,6 +1200,7 @@ fun SessionDrawer(
             workspaces = workspaces,
             store = store,
             scope = scope,
+            hostBadges = hostBadges,
             extras = projects?.workspaceExtras,
             onDismiss = { dialogs.workspaces = false },
         )

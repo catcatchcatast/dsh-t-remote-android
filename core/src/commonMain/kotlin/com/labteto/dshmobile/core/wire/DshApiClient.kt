@@ -123,6 +123,8 @@ const val FILE_UPLOAD_PATH: String = "/api/session/uploadFileBinary"
 class DshApiClient(
     private val transport: RpcTransport,
 ) {
+    /** Returns a lightweight view of this client with every call pinned to peer [hostId]. */
+    fun forPeer(hostId: String): DshApiClient = DshApiClient(ScopedRpcTransport(transport, hostId))
 
     /** Exact Fetch routes share the envelope, but do NOT use Remote's args wrapper. */
     suspend fun subscriptionStatus(): RpcResult<SubscriptionRoster> =

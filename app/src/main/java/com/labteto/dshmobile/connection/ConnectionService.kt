@@ -9,11 +9,21 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import com.labteto.dshmobile.MainActivity
 import com.labteto.dshmobile.R
+import com.labteto.dshmobile.core.wire.PeerConnectionState
 import com.labteto.dshmobile.notify.DshNotifications
+import com.labteto.dshmobile.tailnet.PeerMeshManager
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
@@ -38,13 +48,29 @@ class ConnectionService : Service() {
 
     @Inject lateinit var connectionManager: ConnectionManager
     @Inject lateinit var notifications: DshNotifications
+    @Inject lateinit var peerMeshManager: PeerMeshManager
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @android.annotation.SuppressLint("MissingPermission")
     override fun onCreate() {
         super.onCreate()
         notifications.ensureChannels()
         enterForeground()
+        serviceScope.launch {
+            peerMeshManager.peerBadges
+                .map { badges -> badges.values.count { it.state == PeerConnectionState.CONNECTED } to badges.size }
+                .distinctUntilChanged()
+                .collect {
+                    val host = connectionManager.state.value.host
+                    if (host != null && peerMeshManager.isMeshHost(host) && notifications.canPost()) {
+                        NotificationManagerCompat.from(this@ConnectionService)
+                            .notify(NOTIFICATION_ID, buildNotification())
+                    }
+                }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -64,6 +90,7 @@ class ConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         // The service dying does not tear the connection down; the manager owns it.
         connectionManager.serviceStarter.onServiceStopped()
         super.onDestroy()
@@ -97,8 +124,16 @@ class ConnectionService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val text = host?.let { getString(R.string.notif_connected_text, it.authority) }
-            ?: getString(R.string.common_connected)
+        val text = when {
+            host != null && peerMeshManager.isMeshHost(host) -> {
+                val badges = peerMeshManager.peerBadges.value
+                val total = badges.size
+                val online = badges.values.count { it.state == PeerConnectionState.CONNECTED }
+                if (total > 0) "Tailnet ($online/$total)" else "Tailnet"
+            }
+            host != null -> getString(R.string.notif_connected_text, host.authority)
+            else -> getString(R.string.common_connected)
+        }
         return NotificationCompat.Builder(this, DshNotifications.CHANNEL_CONNECTION)
             .setSmallIcon(R.drawable.ic_notification_whale)
             .setContentTitle(getString(R.string.notif_connected_title))
