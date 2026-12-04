@@ -253,7 +253,7 @@ fun SessionDrawer(
     val hostTabs = remember(orderedHosts) {
         buildList {
             add(null to "全部")
-            orderedHosts.forEach { badge -> add(badge.hostId to badge.label) }
+            orderedHosts.forEach { badge -> add(badge.hostId to badge.displayLabel) }
         }
     }
     val onlineHostCount = remember(hostBadges) {
@@ -905,7 +905,7 @@ fun SessionDrawer(
                                 archived = true,
                                 onNotice = { toast.second(it) },
                                 pinned = null,
-                                workspaceLabel = workspaceTitleBySessionId[session.sessionId] ?: rowBadge?.label,
+                                workspaceLabel = workspaceTitleBySessionId[session.sessionId] ?: rowBadge?.displayLabel,
                                 hostStatusState = rowBadge?.state,
                                 childCount = 0,
                                 childrenExpanded = false,
@@ -1199,8 +1199,12 @@ fun SessionDrawer(
             }
 
             // ---- Start a task + 1-tap QR Scan dock ------------------------------------------------
+            val dockHostLabel = (selectedHostId?.let { hostBadges[it] }
+                ?: activeHostId?.let { hostBadges[it] }
+                ?: orderedHosts.firstOrNull())?.displayLabel
+                ?: hostName
             StartTaskBar(
-                hostName = hostName,
+                hostName = dockHostLabel,
                 onClick = { hapticsTap(); dialogs.newSession = true },
                 compact = shortDrawer,
                 onQrScan = onOpenQrScan,

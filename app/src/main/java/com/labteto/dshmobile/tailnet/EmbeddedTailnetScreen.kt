@@ -156,6 +156,10 @@ class EmbeddedTailnetViewModel @Inject constructor(
         }
     }
 
+    fun updatePeerAlias(peerId: String, label: String, shortName: String) {
+        peerMeshManager.updatePeerAlias(peerId = peerId, label = label, shortName = shortName)
+    }
+
     fun start() { viewModelScope.launch { manager.start() } }
     fun refresh() { viewModelScope.launch { manager.refresh() } }
     fun stop() { viewModelScope.launch { manager.stop() } }

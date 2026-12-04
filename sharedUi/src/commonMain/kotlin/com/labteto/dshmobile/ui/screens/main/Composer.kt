@@ -378,7 +378,7 @@ fun Composer(
             // unbounded caller (the layout tests, a preview) keeps the plain wrapping column.
             val bounded = constraints.hasBoundedHeight
             Column(
-                Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+                Modifier.padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(DsSpacing.small),
             ) {
                 Column(
@@ -528,17 +528,32 @@ fun Composer(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                    horizontalArrangement = Arrangement.spacedBy(DsSpacing.small),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (onOpenSheet != null) {
                         CircleAction(
                             icon = DsIcons.Add,
                             description = stringResource(Res.string.chat_composer_commands),
-                            size = 44,
-                            background = colors.bgLayer3,
+                            size = 38,
+                            background = colors.bgLayer2,
                             tint = colors.labelPrimary,
+                            borderColor = colors.borderL2,
                             enabled = controlsEnabled,
                             onClick = onOpenSheet,
+                            haptic = { haptics.tap() },
+                        )
+                    }
+
+                    if (onAttachFile != null) {
+                        CircleAction(
+                            icon = DsIcons.AttachFile,
+                            description = stringResource(Res.string.chat_composer_attach_file),
+                            size = 38,
+                            background = colors.bgLayer2,
+                            tint = colors.labelPrimary,
+                            borderColor = colors.borderL2,
+                            enabled = controlsEnabled,
+                            onClick = onAttachFile,
                             haptic = { haptics.tap() },
                         )
                     }
@@ -547,9 +562,10 @@ fun Composer(
                         CircleAction(
                             icon = FeatherIcons.AtSign,
                             description = stringResource(Res.string.harness_add_reference),
-                            size = 44,
-                            background = colors.bgLayer3,
+                            size = 38,
+                            background = colors.bgLayer2,
                             tint = colors.labelPrimary,
+                            borderColor = colors.borderL2,
                             enabled = controlsEnabled,
                             onClick = onAddReference,
                             haptic = { haptics.tap() },
@@ -620,9 +636,11 @@ fun Composer(
                     CircleAction(
                         icon = DsIcons.ArrowUpward,
                         description = stringResource(Res.string.chat_composer_send),
-                        size = 44,
+                        size = 40,
                         background = sendFill,
                         tint = sendTint,
+                        shape = DsShapes.ctaChamfer,
+                        borderColor = if (canSend) null else colors.borderL2,
                         enabled = canSend,
                         modifier = Modifier.graphicsLayer { scaleX = sendScale; scaleY = sendScale },
                         onClick = { submitDraft { currentOnSend?.invoke(it) } },
@@ -660,9 +678,10 @@ fun Composer(
                         CircleAction(
                             icon = null,
                             description = stringResource(Res.string.chat_composer_stop),
-                            size = 44,
+                            size = 40,
                             background = colors.error,
                             tint = Color.White,
+                            shape = DsShapes.control,
                             enabled = true,
                             onClick = {
                                 haptics.reject()
@@ -672,7 +691,7 @@ fun Composer(
                             Box(
                                 Modifier
                                     .size(11.dp)
-                                    .clip(RoundedCornerShape(3.dp))
+                                    .clip(DsShapes.chip)
                                     .background(colors.bgBase),
                             )
                         }
@@ -799,9 +818,10 @@ private fun FullScreenComposer(
                 CircleAction(
                     icon = FeatherIcons.AtSign,
                     description = stringResource(Res.string.harness_add_reference),
-                    size = 40,
-                    background = colors.bgLayer3,
+                    size = 38,
+                    background = colors.bgLayer2,
                     tint = colors.labelPrimary,
+                    borderColor = colors.borderL2,
                     enabled = enabled,
                     onClick = onAddReference,
                     haptic = { haptics.tap() },
@@ -811,9 +831,10 @@ private fun FullScreenComposer(
                 CircleAction(
                     icon = DsIcons.AttachFile,
                     description = stringResource(Res.string.chat_composer_attach_file),
-                    size = 40,
-                    background = colors.bgLayer3,
+                    size = 38,
+                    background = colors.bgLayer2,
                     tint = colors.labelPrimary,
+                    borderColor = colors.borderL2,
                     enabled = enabled,
                     onClick = onAttachFile,
                     haptic = { haptics.tap() },
@@ -832,9 +853,11 @@ private fun FullScreenComposer(
             CircleAction(
                 icon = DsIcons.ArrowUpward,
                 description = stringResource(Res.string.chat_composer_send),
-                size = 40,
+                size = 38,
                 background = if (canSend) colors.buttonInfoFill else colors.buttonPrimaryDimmed,
                 tint = if (canSend) colors.onAccent else colors.labelTertiary,
+                shape = DsShapes.ctaChamfer,
+                borderColor = if (canSend) null else colors.borderL2,
                 enabled = canSend,
                 onClick = onSend,
             )
@@ -933,9 +956,10 @@ private fun PermissionChip(
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(colors.bgLayer3)
+                    .size(38.dp)
+                    .clip(DsShapes.control)
+                    .background(colors.bgLayer2)
+                    .border(1.dp, colors.borderL2, DsShapes.control)
                     .clickable(interactionSource = chipInteraction, indication = androidx.compose.foundation.LocalIndication.current, enabled = enabled) {
                         haptics.tap()
                         menuOpen = true
@@ -1092,10 +1116,10 @@ private enum class ChipMeterSlot { Chip, Meter }
  * How far the card is drawn over the tray's lower edge: the card's own corner radius. The tray then
  * shows around the card's rounded top corners and reads as sitting behind it, with the card on top.
  */
-private val TrayOverlap = 20.dp
+private val TrayOverlap = 4.dp
 
 /** The tray's top corners match the card's, so the two make one outline. */
-private val TrayShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+private val TrayShape = RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp)
 
 /** One chip's height, which is also the touch target of the remove button inside it. */
 private val ChipHeight = 48.dp
@@ -1387,6 +1411,8 @@ private fun CircleAction(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    shape: androidx.compose.ui.graphics.Shape = DsShapes.control,
+    borderColor: Color? = null,
     /** A hold, for the one button with a second thing to offer; null keeps the plain tap. */
     onLongClick: (() -> Unit)? = null,
     longClickLabel: String? = null,
@@ -1394,21 +1420,17 @@ private fun CircleAction(
     haptic: (() -> Unit)? = null,
     content: (@Composable () -> Unit)? = null,
 ) {
+    val isDark = DsTheme.isDark
     val interaction = remember { MutableInteractionSource() }
     val tap = {
         haptic?.invoke()
         onClick()
     }
-    // The circle draws at [size], but what a thumb has to hit is never smaller than 48dp: the
-    // plain `+` and `@` buttons are 40dp, and a miss on them opens nothing at all. The outer box
-    // is the target and carries the click, the hold and the description; the circle inside keeps
-    // its look. Described here rather than on the icon, because not every one of these has an
-    // icon: the stop button draws a plain square through `content`, and while the description
-    // hung off the icon that button announced nothing at all to a screen reader.
     Box(
         modifier = modifier
-            .size(maxOf(size.dp, DsSpacing.touchTarget))
-            .clip(CircleShape)
+            .width(maxOf(size.dp, 40.dp))
+            .height(maxOf(size.dp, 44.dp))
+            .clip(shape)
             .semantics { this.contentDescription = description }
             .then(
                 if (onLongClick == null) {
@@ -1433,15 +1455,14 @@ private fun CircleAction(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // The circle is only an icon: name it for a mouse that rests on it. Inside the hit area,
-        // so the tooltip anchors to the button and the wrapper takes no layout room.
         HoverTooltip(description, interaction) {
         Box(
             Modifier
-                .pressScale(interaction, 0.9f)
+                .pressScale(interaction, 0.92f)
                 .size(size.dp)
-                .clip(CircleShape)
-                .background(background),
+                .clip(shape)
+                .background(background)
+                .then(if (borderColor != null) Modifier.border(1.dp, borderColor, shape).prtsTopCatchlight(isDark) else Modifier),
         ) { CircleGlyph(icon, size, tint, content) }
         }
     }

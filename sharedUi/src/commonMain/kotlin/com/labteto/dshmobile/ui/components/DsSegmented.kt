@@ -106,6 +106,7 @@ fun DsSegmented(
     scrollFadeColor: Color? = null,
 ) {
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val haptics = rememberDsHaptics()
     val ticker = remember(haptics) { haptics.ticker() }
     val scope = rememberCoroutineScope()
@@ -115,6 +116,7 @@ fun DsSegmented(
     val thumbWidth = remember { Animatable(0f) }
     val scrolls = scrollFadeColor != null
     val equalWidths = stretch || scrolls
+    val compactTrack = minSegmentHeight != null && minSegmentHeight <= 30.dp
     LaunchedEffect(target) {
         val to = target ?: return@LaunchedEffect
         if (thumbWidth.value == 0f) {
@@ -126,23 +128,42 @@ fun DsSegmented(
             launch { thumbWidth.animateTo(to.width, spec) }
         }
     }
+    val gliderFill = if (isDark) colors.bgLayer3 else colors.bgLayer2
+    val gliderBorder = if (isDark) colors.borderL3 else colors.borderL2
+    val gliderCatchlight = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.85f)
     val track: @Composable (Modifier) -> Unit = { outer ->
         Row(
             modifier = outer
                 .clip(DsShapes.control)
                 .background(colors.bgLayer1)
-                .border(1.dp, colors.borderL2, DsShapes.control)
-                .padding(3.dp)
+                .border(1.dp, colors.borderL1, DsShapes.control)
+                .padding(if (compactTrack) 2.dp else 3.dp)
                 .drawBehind {
                     val placed = target ?: return@drawBehind
                     if (thumbWidth.value <= 0f) return@drawBehind
+                    val r = CornerRadius(DsShapes.SegmentRadius.toPx())
+                    // Frosted surface glider (HTML .g-seg-glider) instead of solid inverted slab.
                     drawRoundRect(
-                        color = colors.brandPrimary,
+                        color = gliderFill,
                         topLeft = Offset(thumbX.value, placed.top),
                         size = Size(thumbWidth.value, placed.height),
-                        cornerRadius = CornerRadius(DsShapes.SegmentRadius.toPx()),
+                        cornerRadius = r,
                     )
-                    // Signature PRTS bottom accent glow strip on the active glider.
+                    drawRoundRect(
+                        color = gliderBorder,
+                        topLeft = Offset(thumbX.value, placed.top),
+                        size = Size(thumbWidth.value, placed.height),
+                        cornerRadius = r,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                    )
+                    // Subtle top specular catchlight
+                    drawLine(
+                        color = gliderCatchlight,
+                        start = Offset(thumbX.value + 1f, placed.top + 0.5f),
+                        end = Offset(thumbX.value + thumbWidth.value - 1f, placed.top + 0.5f),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                    // Signature PRTS / Rhine 1.5dp bottom accent glow strip on the active glider.
                     val barH = 1.5.dp.toPx()
                     drawRect(
                         color = colors.accent,
@@ -158,6 +179,7 @@ fun DsSegmented(
                     selected = segment.key == selectedKey,
                     enabled = enabled,
                     role = role,
+                    compact = compactTrack,
                     onClick = {
                         if (segment.key == selectedKey) return@DsSegmentItem
                         val from = segments.indexOfFirst { it.key == selectedKey }
@@ -246,6 +268,7 @@ private fun DsSegmentItem(
     selected: Boolean,
     enabled: Boolean,
     role: androidx.compose.ui.semantics.Role,
+    compact: Boolean,
     onClick: () -> Unit,
     minHeight: Dp,
     maxLabelLines: Int,
@@ -253,12 +276,12 @@ private fun DsSegmentItem(
     modifier: Modifier = Modifier,
 ) {
     val colors = DsTheme.colors
-    // The fill itself is the track's sliding thumb; a segment only tints its label.
+    // Frosted glider stays light/dark surface, so active label uses primary ink rather than inverted ink.
     val labelColor by animateColorAsState(
         targetValue = when {
             !enabled -> colors.labelDimmed
-            selected -> colors.onBrandPrimary
-            else -> colors.labelSecondary
+            selected -> colors.labelPrimary
+            else -> colors.labelTertiary
         },
         animationSpec = DsAnimations.tabSwapColor,
         label = "segmentLabel",
@@ -282,11 +305,22 @@ private fun DsSegmentItem(
             .clip(DsShapes.segment)
             .handCursor(enabled)
             .selectable(selected = selected, enabled = enabled, role = role, onClick = onClick)
-            .padding(horizontal = DsSpacing.medium, vertical = DsSpacing.tiny),
+            .padding(
+                horizontal = if (compact) 9.dp else DsSpacing.medium,
+                vertical = if (compact) 2.dp else DsSpacing.tiny,
+            ),
     ) {
         Text(
             label,
-            style = DsType.tabText,
+            style = if (compact) {
+                DsType.caption11.copy(
+                    fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
+                )
+            } else {
+                DsType.tabText.copy(
+                    fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
+                )
+            },
             color = labelColor,
             maxLines = maxLabelLines,
             overflow = TextOverflow.Ellipsis,

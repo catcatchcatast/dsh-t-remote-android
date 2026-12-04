@@ -83,7 +83,7 @@ class PeerMeshManager @Inject constructor(
         val enabledCount = _peers.value.count { it.enabled }
         val displayName = when (enabledCount) {
             0 -> "Tailnet 多机直连"
-            1 -> _peers.value.first { it.enabled }.label
+            1 -> _peers.value.first { it.enabled }.displayLabel
             else -> "Tailnet ($enabledCount 台电脑)"
         }
         return HostConfig(
@@ -119,15 +119,36 @@ class PeerMeshManager @Inject constructor(
 
     fun upsertPeer(peer: PeerEndpoint) {
         val normalizedUrl = peer.baseUrl.trim().trimEnd('/')
+        val existing = _peers.value.firstOrNull {
+            it.id.equals(peer.id.trim(), ignoreCase = true) || it.baseUrl.equals(normalizedUrl, ignoreCase = true)
+        }
         val clean = peer.copy(
             id = peer.id.trim(),
-            label = peer.label.trim().ifBlank { humanizeHostId(peer.id.trim()) },
+            label = peer.label.trim().ifBlank { existing?.label?.takeIf { it.isNotBlank() } ?: humanizeHostId(peer.id.trim()) },
             baseUrl = normalizedUrl,
             bearerToken = peer.bearerToken.trim(),
+            shortName = peer.shortName.trim().ifBlank { existing?.shortName.orEmpty() },
         )
         val next = _peers.value.filterNot {
             it.id.equals(clean.id, ignoreCase = true) || it.baseUrl.equals(clean.baseUrl, ignoreCase = true)
         } + clean
+        savePeers(next)
+    }
+
+    /** Updates a paired host's display name and/or compact abbreviation/codename in-place without re-pairing. */
+    fun updatePeerAlias(peerId: String, label: String? = null, shortName: String) {
+        val trimmedShort = shortName.trim()
+        val trimmedLabel = label?.trim()
+        val next = _peers.value.map { peer ->
+            if (peer.id == peerId) {
+                peer.copy(
+                    label = if (!trimmedLabel.isNullOrBlank()) trimmedLabel else peer.label,
+                    shortName = trimmedShort,
+                )
+            } else {
+                peer
+            }
+        }
         savePeers(next)
     }
 
@@ -154,6 +175,7 @@ class PeerMeshManager @Inject constructor(
                     put("baseUrl", p.baseUrl)
                     put("bearerToken", p.bearerToken)
                     put("enabled", p.enabled)
+                    if (p.shortName.isNotBlank()) put("shortName", p.shortName)
                 },
             )
         }
@@ -165,6 +187,7 @@ class PeerMeshManager @Inject constructor(
                 hostId = p.id,
                 label = p.label,
                 state = prev[p.id]?.state ?: PeerConnectionState.OFFLINE,
+                shortName = p.shortName,
             )
         }
     }
@@ -283,10 +306,13 @@ class PeerMeshManager @Inject constructor(
             client = client,
             sink = sink,
             onPeerStateChange = { hostId, state ->
-                val label = activePeers.firstOrNull { it.id == hostId }?.label ?: humanizeHostId(hostId)
+                val livePeer = _peers.value.firstOrNull { it.id == hostId }
+                    ?: activePeers.firstOrNull { it.id == hostId }
+                val label = livePeer?.label ?: humanizeHostId(hostId)
+                val shortName = livePeer?.shortName.orEmpty()
                 val prevState = _peerBadges.value[hostId]?.state
                 _peerBadges.update { cur ->
-                    cur + (hostId to HostBadgeInfo(hostId = hostId, label = label, state = state))
+                    cur + (hostId to HostBadgeInfo(hostId = hostId, label = label, state = state, shortName = shortName))
                 }
                 if (state == PeerConnectionState.CONNECTED && prevState != PeerConnectionState.CONNECTED) {
                     _peerConnectedEvents.tryEmit(hostId)
@@ -334,8 +360,9 @@ class PeerMeshManager @Inject constructor(
                         val baseUrl = o.optString("baseUrl", "").trim().trimEnd('/')
                         val tok = o.optString("bearerToken", "").trim().ifBlank { fallbackToken }
                         val enabled = o.optBoolean("enabled", true)
+                        val shortName = o.optString("shortName", "").trim()
                         if (id.isNotBlank() && baseUrl.isNotBlank()) {
-                            add(PeerEndpoint(id = id, label = label, baseUrl = baseUrl, bearerToken = tok, enabled = enabled))
+                            add(PeerEndpoint(id = id, label = label, baseUrl = baseUrl, bearerToken = tok, enabled = enabled, shortName = shortName))
                         }
                     }
                 }
@@ -346,7 +373,7 @@ class PeerMeshManager @Inject constructor(
     }
 
     private fun initialBadges(list: List<PeerEndpoint>): Map<String, HostBadgeInfo> =
-        list.filter { it.enabled }.associate { p -> p.id to HostBadgeInfo(p.id, p.label, PeerConnectionState.OFFLINE) }
+        list.filter { it.enabled }.associate { p -> p.id to HostBadgeInfo(p.id, p.label, PeerConnectionState.OFFLINE, p.shortName) }
 
     companion object {
         const val MESH_VIRTUAL_HOST = "tailnet-mesh"

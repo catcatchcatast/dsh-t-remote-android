@@ -116,7 +116,7 @@ fun DrawerHostBadge(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Text(
-            text = badge.label,
+            text = badge.displayLabel,
             style = DsType.caption11,
             color = colors.labelTertiary,
             maxLines = 1,
@@ -150,12 +150,12 @@ fun HostTargetChipBar(
             val selected = host.hostId == selectedHostId
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(com.labteto.dshmobile.ui.theme.DsShapes.control)
                     .background(if (selected) colors.bgLayer2 else colors.bgLayer1)
                     .border(
                         width = 1.dp,
                         color = if (selected) colors.accent else colors.borderL2,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = com.labteto.dshmobile.ui.theme.DsShapes.control,
                     )
                     .clickable(role = Role.RadioButton) { onSelect(host.hostId) }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -164,7 +164,7 @@ fun HostTargetChipBar(
             ) {
                 HostStatusDot(state = host.state, size = 6.dp)
                 Text(
-                    text = host.label,
+                    text = host.displayLabel,
                     style = if (selected) DsType.std14Strong else DsType.small13,
                     color = if (selected) colors.labelPrimary else colors.labelSecondary,
                     maxLines = 1,

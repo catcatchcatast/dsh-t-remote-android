@@ -19,8 +19,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -87,6 +91,7 @@ fun HostQuickSheet(
     val meshBadges by viewModel.meshBadges.collectAsStateWithLifecycle()
 
     var restartTarget by remember { mutableStateOf<PeerEndpoint?>(null) }
+    var aliasTarget by remember { mutableStateOf<PeerEndpoint?>(null) }
     var restartingPeerId by remember { mutableStateOf<String?>(null) }
 
     val onlineCount = meshPeers.count { peer ->
@@ -237,6 +242,22 @@ fun HostQuickSheet(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
+                                        if (peer.shortName.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(DsShapes.chip)
+                                                    .background(colors.accent.copy(alpha = 0.14f))
+                                                    .border(1.dp, colors.accentBorder, DsShapes.chip)
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            ) {
+                                                Text(
+                                                    text = peer.shortName,
+                                                    style = DsType.mono12.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                                    color = colors.accent,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = statusText,
                                             style = DsType.caption11,
@@ -255,6 +276,31 @@ fun HostQuickSheet(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                // Compact PRTS alias/codename edit button
+                                Row(
+                                    modifier = Modifier
+                                        .clip(DsShapes.chip)
+                                        .background(colors.bgLayer1)
+                                        .border(1.dp, colors.borderL2, DsShapes.chip)
+                                        .clickable(role = Role.Button) {
+                                            aliasTarget = peer
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(
+                                        DsIcons.Edit,
+                                        contentDescription = "设置代号",
+                                        tint = colors.labelSecondary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = "代号",
+                                        style = DsType.caption11.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.labelSecondary,
+                                    )
+                                }
                                 // Compact PRTS restart button
                                 Row(
                                     modifier = Modifier
@@ -264,7 +310,7 @@ fun HostQuickSheet(
                                         .clickable(role = Role.Button, enabled = !busy) {
                                             restartTarget = peer
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        .padding(horizontal = 7.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -325,6 +371,19 @@ fun HostQuickSheet(
         }
     }
 
+    aliasTarget?.let { target ->
+        PeerAliasDialog(
+            peer = target,
+            onDismiss = { aliasTarget = null },
+            onSave = { newLabel, newShort ->
+                aliasTarget = null
+                viewModel.updatePeerAlias(target.id, newLabel, newShort)
+                val shown = newShort.trim().ifBlank { newLabel.trim().ifBlank { target.label } }
+                Toast.makeText(context, "已更新主机显示为 $shown", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
     restartTarget?.let { target ->
         DsDialog(
             onDismiss = { restartTarget = null },
@@ -374,6 +433,92 @@ fun HostQuickSheet(
                         }
                     },
                     variant = DsButtonVariant.Attention,
+                    size = DsButtonSize.Small,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Reusable PRTS / Rhine dialog for customizing a paired host's full name and short abbreviation/codename.
+ * The short codename is shown in sidebar host filter tabs, workspace host badges, and the "+ 新会话" dock.
+ */
+@Composable
+fun PeerAliasDialog(
+    peer: PeerEndpoint,
+    onDismiss: () -> Unit,
+    onSave: (label: String, shortName: String) -> Unit,
+) {
+    val colors = DsTheme.colors
+    var labelText by remember(peer.id, peer.label) { mutableStateOf(peer.label) }
+    var shortText by remember(peer.id, peer.shortName) { mutableStateOf(peer.shortName) }
+
+    val fieldColors = TextFieldDefaults.colors(
+        focusedContainerColor = colors.bgLayer2,
+        unfocusedContainerColor = colors.bgLayer2,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        focusedTextColor = colors.labelPrimary,
+        unfocusedTextColor = colors.labelPrimary,
+        cursorColor = colors.accent,
+    )
+
+    DsDialog(
+        onDismiss = onDismiss,
+        title = "编辑主机名称与代号",
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(DsSpacing.small)) {
+            Text(
+                text = "完整名称",
+                style = DsType.caption11.copy(fontWeight = FontWeight.Medium),
+                color = colors.labelSecondary,
+            )
+            TextField(
+                value = labelText,
+                onValueChange = { labelText = it.take(32) },
+                singleLine = true,
+                placeholder = { Text(peer.label, style = DsType.std14, color = colors.labelTertiary) },
+                textStyle = DsType.std14,
+                colors = fieldColors,
+                shape = DsShapes.control,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colors.borderL2, DsShapes.control),
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "缩写 / 代号（侧栏标签与工作区徽标优先显示，留空则显示完整名称）",
+                style = DsType.caption11,
+                color = colors.labelTertiary,
+            )
+            TextField(
+                value = shortText,
+                onValueChange = { shortText = it.take(12) },
+                singleLine = true,
+                placeholder = { Text("例如：Dell / Ubu / 家 / Lpt", style = DsType.std14, color = colors.labelTertiary) },
+                textStyle = DsType.mono12.copy(fontSize = 14.sp),
+                colors = fieldColors,
+                shape = DsShapes.control,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, colors.borderL2, DsShapes.control),
+            )
+            Spacer(Modifier.height(DsSpacing.tiny))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(DsSpacing.small, Alignment.End),
+            ) {
+                DsButton(
+                    text = "取消",
+                    onClick = onDismiss,
+                    variant = DsButtonVariant.Outline,
+                    size = DsButtonSize.Small,
+                )
+                DsButton(
+                    text = "保存",
+                    onClick = { onSave(labelText.trim().ifBlank { peer.label }, shortText.trim()) },
+                    variant = DsButtonVariant.Info,
                     size = DsButtonSize.Small,
                 )
             }

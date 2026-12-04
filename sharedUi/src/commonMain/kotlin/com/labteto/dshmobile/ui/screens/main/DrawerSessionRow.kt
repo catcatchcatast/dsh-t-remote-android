@@ -174,17 +174,33 @@ internal fun SessionRowItem(
                     },
                 )
                 .clip(DsShapes.row)
-                .background(
+                .then(
                     when {
-                        held -> colors.bgLayer2
-                        isCurrent -> colors.sidebarNavActive
-                        else -> Color.Transparent
+                        held -> Modifier.background(colors.bgLayer2)
+                        isCurrent -> Modifier.background(
+                            brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                colors = if (DsTheme.isDark) {
+                                    listOf(
+                                        colors.accent.copy(alpha = 0.14f),
+                                        Color.White.copy(alpha = 0.055f),
+                                        Color.White.copy(alpha = 0.02f),
+                                    )
+                                } else {
+                                    listOf(
+                                        colors.accent.copy(alpha = 0.10f),
+                                        colors.bgLayer1.copy(alpha = 0.92f),
+                                        colors.bgLayer1.copy(alpha = 0.58f),
+                                    )
+                                },
+                            ),
+                        )
+                        else -> Modifier
                     },
                 )
                 .then(
                     when {
                         held -> Modifier.border(1.dp, colors.borderL3, DsShapes.row)
-                        isCurrent -> Modifier.border(1.dp, colors.accentBorder, DsShapes.row)
+                        isCurrent -> Modifier.border(1.dp, colors.borderL1, DsShapes.row)
                         else -> Modifier
                     },
                 )

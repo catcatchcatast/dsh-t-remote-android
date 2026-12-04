@@ -144,7 +144,11 @@ data class HostBadgeInfo(
     val hostId: String,
     val label: String,
     val state: PeerConnectionState,
-)
+    val shortName: String = "",
+) {
+    /** Compact display label used in sidebar tabs, workspace badges, and footer dock. */
+    val displayLabel: String get() = shortName.trim().ifBlank { label }
+}
 
 /**
  * Shared readable composite ID codec (`<rawId>__<hostId>`), identical to Desktop's

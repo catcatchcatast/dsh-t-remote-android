@@ -40,7 +40,11 @@ data class PeerEndpoint(
     val baseUrl: String,
     val bearerToken: String,
     val enabled: Boolean = true,
-)
+    val shortName: String = "",
+) {
+    /** Compact display label (custom abbreviation/codename if set, otherwise full [label]). */
+    val displayLabel: String get() = shortName.trim().ifBlank { label }
+}
 
 private val LOCAL_SCOPE_HEADERS = mapOf("X-DSH-Gateway-Scope" to "local")
 

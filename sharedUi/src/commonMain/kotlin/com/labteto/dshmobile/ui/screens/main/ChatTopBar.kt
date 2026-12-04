@@ -685,17 +685,18 @@ private fun Modifier.fadeWhereMoreToScroll(scroll: ScrollState, color: Color): M
     )
 }
 
-/** One boxed tab, its label and fill cross-fading with the selection. */
+/** One frosted PRTS/Rhine tab: subtle glass surface + 1.5dp glowing bottom accent bar when active. */
 @Composable
 private fun ChatTabButton(label: String, selected: Boolean, onClick: () -> Unit) {
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val fill by animateColorAsState(
-        if (selected) colors.brandPrimary else Color.Transparent,
+        if (selected) (if (isDark) colors.bgLayer2 else colors.bgLayer1) else Color.Transparent,
         DsAnimations.tabSwapColor,
         label = "tabFill",
     )
     val content by animateColorAsState(
-        if (selected) colors.onBrandPrimary else colors.labelSecondary,
+        if (selected) colors.labelPrimary else colors.labelTertiary,
         DsAnimations.tabSwapColor,
         label = "tabContent",
     )
@@ -703,12 +704,22 @@ private fun ChatTabButton(label: String, selected: Boolean, onClick: () -> Unit)
     Row(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .height(DsSizes.chip)
+            .height(34.dp)
             .clip(DsShapes.control)
             .background(fill)
+            .then(if (selected) Modifier.border(1.dp, colors.borderL1, DsShapes.control) else Modifier)
+            .drawWithContent {
+                drawContent()
+                if (selected) {
+                    val barH = 1.5.dp.toPx()
+                    drawRect(
+                        color = colors.accent,
+                        topLeft = Offset(0f, size.height - barH),
+                        size = Size(size.width, barH),
+                    )
+                }
+            }
             .pressScale(interaction)
-            // selectable, not clickable: the selected state has to reach the accessibility tree, and
-            // the fill and label tint are the only visual carriers of it.
             .selectable(
                 selected = selected,
                 interactionSource = interaction,
@@ -721,7 +732,9 @@ private fun ChatTabButton(label: String, selected: Boolean, onClick: () -> Unit)
     ) {
         Text(
             label,
-            style = DsType.tabText,
+            style = DsType.tabText.copy(
+                fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
+            ),
             color = content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

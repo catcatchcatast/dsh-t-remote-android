@@ -234,29 +234,61 @@ internal fun CommandSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(DsSpacing.small),
             ) {
-                DsIconButton(
-                    icon = Icons.Filled.Image,
-                    contentDescription = stringResource(R.string.chat_composer_attach),
-                    onClick = {
-                        onDismiss()
-                        onAttach()
-                    },
-                    enabled = canAttach,
-                    bordered = true,
-                )
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(DsShapes.control)
+                        .background(colors.bgLayer2)
+                        .border(1.dp, colors.borderL2, DsShapes.control)
+                        .clickable(role = Role.Button, enabled = canAttach) {
+                            onDismiss()
+                            onAttach()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Image,
+                        contentDescription = stringResource(R.string.chat_composer_attach),
+                        tint = if (canAttach) colors.labelPrimary else colors.labelDimmed,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "图片",
+                        style = DsType.small13,
+                        color = if (canAttach) colors.labelPrimary else colors.labelDimmed,
+                    )
+                }
                 // Harness 0.1.3 takes any file, not only pictures. The bytes go up as soon as one is
                 // picked and the message cites the receipt, so the control stays enabled exactly when
                 // the image one is: both need an open session to upload against.
-                DsIconButton(
-                    icon = Icons.Filled.AttachFile,
-                    contentDescription = stringResource(R.string.chat_composer_attach_file),
-                    onClick = {
-                        onDismiss()
-                        onAttachFile()
-                    },
-                    enabled = canAttach && fileAttachEnabled,
-                    bordered = true,
-                )
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(DsShapes.control)
+                        .background(colors.bgLayer2)
+                        .border(1.dp, colors.borderL2, DsShapes.control)
+                        .clickable(role = Role.Button, enabled = canAttach && fileAttachEnabled) {
+                            onDismiss()
+                            onAttachFile()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.AttachFile,
+                        contentDescription = stringResource(R.string.chat_composer_attach_file),
+                        tint = if (canAttach && fileAttachEnabled) colors.labelPrimary else colors.labelDimmed,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "文件",
+                        style = DsType.small13,
+                        color = if (canAttach && fileAttachEnabled) colors.labelPrimary else colors.labelDimmed,
+                    )
+                }
                 Spacer(Modifier.weight(1f))
                 // Steering splices into a turn that is already running. With an idle agent it still
                 // selects: the caption below says there is nothing to steer yet, and a send in that
@@ -268,6 +300,7 @@ internal fun CommandSheet(
                     ),
                     selectedKey = if (mode == DELIVERY_STEER) DELIVERY_STEER else DELIVERY_QUEUE,
                     onSelect = onModeChange,
+                    minSegmentHeight = 30.dp,
                 )
             }
             // Why a control is dead, in the same place the mode's own explanation goes, rather than

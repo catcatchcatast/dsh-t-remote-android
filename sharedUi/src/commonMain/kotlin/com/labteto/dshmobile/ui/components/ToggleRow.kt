@@ -32,11 +32,8 @@ import com.labteto.dshmobile.ui.theme.DsTheme
 import com.labteto.dshmobile.ui.theme.DsType
 
 /**
- * The Ink switch: a 50×30 track with a 24dp knob that springs across 20dp when it flips.
- *
- * Material's switch is 52×32 with a ringed 20dp thumb and animates differently; the kit's `.sw` is
- * flatter and rounder, and in a settings list full of switches the difference is the whole look of
- * the screen. Semantics stay [Role.Switch] with the whole row as the target, as before.
+ * Sharp PRTS / Rhine frosted rectangular switch (HTML `.g-tog` / `.g-tog-knob`):
+ * 40×22dp sharp 1dp-radius track with translucent accent fill + border and a 16×16dp sliding square knob.
  */
 @Composable
 fun DsSwitch(
@@ -46,37 +43,48 @@ fun DsSwitch(
     enabled: Boolean = true,
 ) {
     val colors = DsTheme.colors
+    val isDark = DsTheme.isDark
     val haptics = rememberDsHaptics()
     val interaction = androidx.compose.runtime.remember { MutableInteractionSource() }
     val track by animateColorAsState(
         targetValue = when {
             !enabled -> colors.bgLayer2
-            checked -> colors.accent
-            else -> colors.bgLayer3
+            checked -> colors.accent.copy(alpha = if (isDark) 0.18f else 0.12f)
+            else -> colors.bgLayer2
         },
         animationSpec = DsAnimationsToggle.color,
         label = "switchTrack",
     )
+    val trackBorder by animateColorAsState(
+        targetValue = when {
+            !enabled -> colors.borderL1
+            checked -> colors.accentBorder
+            else -> colors.borderL2
+        },
+        animationSpec = DsAnimationsToggle.color,
+        label = "switchBorder",
+    )
     val knob by animateColorAsState(
         targetValue = when {
             !enabled -> colors.labelDimmed
-            checked -> colors.onAccent
+            checked -> colors.accent
             else -> colors.labelTertiary
         },
         animationSpec = DsAnimationsToggle.color,
         label = "switchKnob",
     )
     val offset by animateDpAsState(
-        targetValue = if (checked) 20.dp else 0.dp,
+        targetValue = if (checked) 18.dp else 0.dp,
         animationSpec = DsAnimationsToggle.thumb,
         label = "switchOffset",
     )
     Box(
         modifier = modifier
-            .width(50.dp)
-            .height(30.dp)
-            .clip(DsShapes.pillFull)
+            .width(40.dp)
+            .height(22.dp)
+            .clip(DsShapes.chip)
             .background(track)
+            .border(1.dp, trackBorder, DsShapes.chip)
             .then(
                 if (onCheckedChange != null) {
                     Modifier.handCursor(enabled).toggleable(
@@ -100,8 +108,8 @@ fun DsSwitch(
             Modifier
                 .padding(3.dp)
                 .offset(x = offset)
-                .size(24.dp)
-                .clip(CircleShape)
+                .size(16.dp)
+                .clip(DsShapes.chip)
                 .background(knob),
         )
     }

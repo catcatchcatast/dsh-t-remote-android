@@ -6,8 +6,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.sp
+import com.labteto.dshmobile.ui.components.DsIcons
+import com.labteto.dshmobile.ui.components.DsSwitch
 import com.labteto.dshmobile.ui.components.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -231,7 +237,7 @@ fun SettingsScreen(onClose: () -> Unit, viewModel: SettingsViewModel = hiltViewM
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(48.dp)
                             .padding(horizontal = DsSpacing.small),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -242,13 +248,13 @@ fun SettingsScreen(onClose: () -> Unit, viewModel: SettingsViewModel = hiltViewM
                             onClick = onClose,
                             tint = colors.labelPrimary,
                         )
-                        PrtsInvertedTag("SYS")
                         Text(
                             stringResource(R.string.settings_title),
                             style = DsType.title17,
                             color = colors.labelPrimary,
-                            modifier = Modifier.weight(1f),
                         )
+                        PrtsInvertedTag("SYS")
+                        Spacer(Modifier.weight(1f))
                         DsSegmented(
                             segments = listOf(
                                 DsSegment(PAGE_SETTINGS, stringResource(R.string.settings_title)),
@@ -257,6 +263,7 @@ fun SettingsScreen(onClose: () -> Unit, viewModel: SettingsViewModel = hiltViewM
                             selectedKey = page,
                             onSelect = { page = it },
                             role = Role.Tab,
+                            minSegmentHeight = 28.dp,
                         )
                     }
                     PrtsStripeBand()
@@ -279,229 +286,304 @@ fun SettingsScreen(onClose: () -> Unit, viewModel: SettingsViewModel = hiltViewM
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = DsSpacing.comfortable, vertical = DsSpacing.medium),
-                    verticalArrangement = Arrangement.spacedBy(DsSpacing.medium),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    // ---- 01 远程主机 ----
-                    PrtsSectionLabel(index = "01", title = "远程主机") {
-                        Row(
-                            modifier = Modifier
-                                .clip(DsShapes.chip)
-                                .background(colors.accent.copy(alpha = 0.14f))
-                                .border(1.dp, colors.accentBorder, DsShapes.chip)
-                                .clickable(role = Role.Button) { qrScanOpen = true }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            QrScanIcon(tint = colors.accent, modifier = Modifier.size(13.dp))
-                            Text(
-                                text = "扫码添加",
-                                style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                                color = colors.accent,
-                            )
-                        }
+                    var aliasEditPeer by remember { mutableStateOf<com.labteto.dshmobile.core.wire.PeerEndpoint?>(null) }
+                    aliasEditPeer?.let { target ->
+                        com.labteto.dshmobile.tailnet.PeerAliasDialog(
+                            peer = target,
+                            onDismiss = { aliasEditPeer = null },
+                            onSave = { newLabel, newShort ->
+                                aliasEditPeer = null
+                                tailnetVm.updatePeerAlias(target.id, newLabel, newShort)
+                                val shown = newShort.trim().ifBlank { newLabel.trim().ifBlank { target.label } }
+                                toast.second("已更新主机显示为 $shown")
+                            },
+                        )
                     }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .prtsTopCatchlight(isDark)
-                            .prtsCornerTriangle(colors.accent, size = 6.dp),
-                        shape = DsShapes.block,
-                        color = colors.bgLayer1,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderL2),
-                    ) {
-                        val ctx = LocalContext.current
-                        var restartPeerId by remember { mutableStateOf<String?>(null) }
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+
+                    // ---- 01 远程主机 ----
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PrtsSectionLabel(index = "01", title = "远程主机") {
+                            Row(
+                                modifier = Modifier
+                                    .clip(DsShapes.chip)
+                                    .clickable(role = Role.Button) { qrScanOpen = true }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                QrScanIcon(tint = colors.accent, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "扫码添加",
+                                    style = DsType.caption11.copy(fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                                    color = colors.accent,
+                                )
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .prtsTopCatchlight(isDark)
+                                .prtsCornerTriangle(colors.accent, size = 6.dp),
+                            shape = DsShapes.block,
+                            color = colors.bgLayer1,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderL2),
                         ) {
-                            if (meshPeers.isEmpty()) {
-                                com.labteto.dshmobile.tailnet.EmbeddedTailnetSettingsRow(onOpen = { tailnetOpen = true })
-                            } else {
-                                meshPeers.forEachIndexed { idx, peer ->
-                                    if (idx > 0) {
-                                        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
+                            var restartPeerId by remember { mutableStateOf<String?>(null) }
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (meshPeers.isEmpty()) {
+                                    Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                        com.labteto.dshmobile.tailnet.EmbeddedTailnetSettingsRow(onOpen = { tailnetOpen = true })
                                     }
-                                    val st = meshBadges[peer.id]?.state ?: com.labteto.dshmobile.core.wire.PeerConnectionState.OFFLINE
-                                    val dotState = when (st) {
-                                        com.labteto.dshmobile.core.wire.PeerConnectionState.CONNECTED -> StateDotState.Done
-                                        com.labteto.dshmobile.core.wire.PeerConnectionState.CONNECTING -> StateDotState.Warning
-                                        com.labteto.dshmobile.core.wire.PeerConnectionState.OFFLINE -> StateDotState.Idle
-                                    }
-                                    val busy = restartPeerId == peer.id
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        StateDot(dotState, size = 7.dp)
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = peer.label,
-                                                style = DsType.std14Strong,
-                                                color = colors.labelPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = peer.baseUrl.removePrefix("http://").removePrefix("https://"),
-                                                style = DsType.mono12,
-                                                color = colors.labelTertiary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                } else {
+                                    meshPeers.forEachIndexed { idx, peer ->
+                                        if (idx > 0) {
+                                            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
                                         }
+                                        val st = meshBadges[peer.id]?.state ?: com.labteto.dshmobile.core.wire.PeerConnectionState.OFFLINE
+                                        val dotState = when (st) {
+                                            com.labteto.dshmobile.core.wire.PeerConnectionState.CONNECTED -> StateDotState.Done
+                                            com.labteto.dshmobile.core.wire.PeerConnectionState.CONNECTING -> StateDotState.Warning
+                                            com.labteto.dshmobile.core.wire.PeerConnectionState.OFFLINE -> StateDotState.Idle
+                                        }
+                                        val busy = restartPeerId == peer.id
                                         Row(
                                             modifier = Modifier
-                                                .clip(DsShapes.chip)
-                                                .background(colors.bgLayer2)
-                                                .border(1.dp, colors.borderL2, DsShapes.chip)
-                                                .clickable(role = Role.Button, enabled = !busy) {
-                                                    restartPeerId = peer.id
-                                                    tailnetVm.restartPeer(peer.id) { res ->
-                                                        restartPeerId = null
-                                                        res.onSuccess {
-                                                            toast.second("已向 ${peer.label} 发送重启指令")
-                                                        }.onFailure { err ->
-                                                            toast.second(err.message ?: "重启失败")
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            StateDot(dotState, size = 6.dp)
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = peer.label,
+                                                        style = DsType.small13Strong,
+                                                        color = colors.labelPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    if (peer.shortName.isNotBlank()) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(DsShapes.chip)
+                                                                .background(colors.accent.copy(alpha = 0.14f))
+                                                                .border(1.dp, colors.accentBorder, DsShapes.chip)
+                                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = peer.shortName,
+                                                                style = DsType.mono12.copy(fontSize = 10.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                                                                color = colors.accent,
+                                                                maxLines = 1,
+                                                            )
                                                         }
                                                     }
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            RestartIcon(tint = colors.labelSecondary, modifier = Modifier.size(12.dp))
-                                            Text(
-                                                text = if (busy) "重启中" else "重启",
-                                                style = DsType.caption11,
-                                                color = colors.labelSecondary,
-                                            )
+                                                Text(
+                                                    text = peer.baseUrl.removePrefix("http://").removePrefix("https://"),
+                                                    style = DsType.mono12.copy(fontSize = 11.sp),
+                                                    color = colors.labelTertiary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(DsShapes.chip)
+                                                    .clickable(role = Role.Button) { aliasEditPeer = peer }
+                                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(
+                                                    DsIcons.Edit,
+                                                    contentDescription = "设置代号",
+                                                    tint = colors.labelSecondary,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                                Text(
+                                                    text = "代号",
+                                                    style = DsType.caption11,
+                                                    color = colors.labelSecondary,
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(DsShapes.chip)
+                                                    .clickable(role = Role.Button, enabled = !busy) {
+                                                        restartPeerId = peer.id
+                                                        tailnetVm.restartPeer(peer.id) { res ->
+                                                            restartPeerId = null
+                                                            res.onSuccess {
+                                                                toast.second("已向 ${peer.label} 发送重启指令")
+                                                            }.onFailure { err ->
+                                                                toast.second(err.message ?: "重启失败")
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                RestartIcon(tint = colors.labelSecondary, modifier = Modifier.size(12.dp))
+                                                Text(
+                                                    text = if (busy) "重启中" else "重启",
+                                                    style = DsType.caption11,
+                                                    color = colors.labelSecondary,
+                                                )
+                                            }
                                         }
                                     }
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(role = Role.Button) { tailnetOpen = true }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "管理 Tailscale 节点与手动主机",
+                                            style = DsType.small13,
+                                            color = colors.accent,
+                                        )
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
                                 }
-                                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
+                            }
+                        }
+                    }
+
+                    // ---- 02 常用（单行高密度，对齐 HTML 原型） ----
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PrtsSectionLabel(index = "02", title = "常用")
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .prtsTopCatchlight(isDark),
+                            shape = DsShapes.block,
+                            color = colors.bgLayer1,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderL2),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                // 1. 主题（终端暗 / 档案亮 / 自动）
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(DsShapes.row)
-                                        .clickable(role = Role.Button) { tailnetOpen = true }
-                                        .padding(vertical = 6.dp),
+                                        .heightIn(min = 46.dp)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(
-                                        text = "管理 Tailscale 节点与手动主机",
-                                        style = DsType.small13,
-                                        color = colors.accent,
+                                    Text("主题", style = DsType.small13, color = colors.labelPrimary)
+                                    DsSegmented(
+                                        segments = listOf(
+                                            DsSegment("dark", "终端暗"),
+                                            DsSegment("light", "档案亮"),
+                                            DsSegment("system", "自动"),
+                                        ),
+                                        selectedKey = settings.themePreference,
+                                        onSelect = { pref -> viewModel.set { it.copy(themePreference = pref) } },
+                                        minSegmentHeight = 28.dp,
                                     )
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(16.dp),
+                                }
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
+                                // 2. 列表行高（紧凑 / 舒展）
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 46.dp)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("列表行高", style = DsType.small13, color = colors.labelPrimary)
+                                    DsSegmented(
+                                        segments = listOf(
+                                            DsSegment("compact", "紧凑"),
+                                            DsSegment("comfort", "舒展"),
+                                        ),
+                                        selectedKey = if (settings.drawerCompactDensity) "compact" else "comfort",
+                                        onSelect = { key -> viewModel.set { it.copy(drawerCompactDensity = key == "compact") } },
+                                        minSegmentHeight = 28.dp,
                                     )
+                                }
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
+                                // 3. 对话过程折叠（DSH 单行 / 展开）
+                                val currentWorkStep = com.labteto.dshmobile.connection.WorkStepDisplay.of(settings.workStepDisplay)
+                                val isFolded = currentWorkStep == com.labteto.dshmobile.connection.WorkStepDisplay.Compact ||
+                                    currentWorkStep == com.labteto.dshmobile.connection.WorkStepDisplay.Standard
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 46.dp)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("对话过程折叠", style = DsType.small13, color = colors.labelPrimary)
+                                    DsSegmented(
+                                        segments = listOf(
+                                            DsSegment("fold", "DSH 单行"),
+                                            DsSegment("expand", "展开"),
+                                        ),
+                                        selectedKey = if (isFolded) "fold" else "expand",
+                                        onSelect = { key ->
+                                            val nextKey = if (key == "fold") {
+                                                com.labteto.dshmobile.connection.WorkStepDisplay.Standard.key
+                                            } else {
+                                                com.labteto.dshmobile.connection.WorkStepDisplay.Verbose.key
+                                            }
+                                            viewModel.set { it.copy(workStepDisplay = nextKey) }
+                                        },
+                                        minSegmentHeight = 28.dp,
+                                    )
+                                }
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
+                                // 4. 完成与审批通知（锐利直角 PRTS 开关）
+                                val notifySummaryOn = settings.notifyTurnComplete || settings.notifyNeedsAction
+                                val notifyHaptics = rememberDsHaptics()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 46.dp)
+                                        .toggleable(
+                                            value = notifySummaryOn,
+                                            role = Role.Switch,
+                                            onValueChange = { next ->
+                                                notifyHaptics.toggle(next)
+                                                viewModel.set { it.copy(notifyTurnComplete = next, notifyNeedsAction = next) }
+                                            },
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("完成与审批通知", style = DsType.small13, color = colors.labelPrimary)
+                                    DsSwitch(checked = notifySummaryOn, onCheckedChange = null)
                                 }
                             }
                         }
                     }
 
-                    // ---- 02 常用 ----
-                    PrtsSectionLabel(index = "02", title = "常用")
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .prtsTopCatchlight(isDark),
-                        shape = DsShapes.block,
-                        color = colors.bgLayer1,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderL2),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            // 1. 主题（终端暗 / 莱茵亮 / 跟随系统）
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("主题风格", style = DsType.small13Strong, color = colors.labelPrimary)
-                                DsSegmented(
-                                    segments = listOf(
-                                        DsSegment("dark", "终端暗"),
-                                        DsSegment("light", "莱茵亮"),
-                                        DsSegment("system", "跟随系统"),
-                                    ),
-                                    selectedKey = settings.themePreference,
-                                    onSelect = { pref -> viewModel.set { it.copy(themePreference = pref) } },
-                                    stretch = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
-                            // 2. 列表行高（紧凑 / 舒展）
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("侧栏列表密度", style = DsType.small13Strong, color = colors.labelPrimary)
-                                    Text("高密度单行可同时展示 12+ 条会话", style = DsType.caption11, color = colors.labelTertiary)
-                                }
-                                DsSegmented(
-                                    segments = listOf(
-                                        DsSegment("compact", "紧凑"),
-                                        DsSegment("comfort", "舒展"),
-                                    ),
-                                    selectedKey = if (settings.drawerCompactDensity) "compact" else "comfort",
-                                    onSelect = { key -> viewModel.set { it.copy(drawerCompactDensity = key == "compact") } },
-                                )
-                            }
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
-                            // 3. 对话过程折叠（DSH 单行 / 展开）
-                            val currentWorkStep = com.labteto.dshmobile.connection.WorkStepDisplay.of(settings.workStepDisplay)
-                            val isFolded = currentWorkStep == com.labteto.dshmobile.connection.WorkStepDisplay.Compact ||
-                                currentWorkStep == com.labteto.dshmobile.connection.WorkStepDisplay.Standard
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("对话过程折叠", style = DsType.small13Strong, color = colors.labelPrimary)
-                                    Text("对齐桌面端 DSH，将思考与工具收束为单行 TRACE", style = DsType.caption11, color = colors.labelTertiary)
-                                }
-                                DsSegmented(
-                                    segments = listOf(
-                                        DsSegment("fold", "DSH 单行"),
-                                        DsSegment("expand", "展开"),
-                                    ),
-                                    selectedKey = if (isFolded) "fold" else "expand",
-                                    onSelect = { key ->
-                                        val nextKey = if (key == "fold") {
-                                            com.labteto.dshmobile.connection.WorkStepDisplay.Standard.key
-                                        } else {
-                                            com.labteto.dshmobile.connection.WorkStepDisplay.Verbose.key
-                                        }
-                                        viewModel.set { it.copy(workStepDisplay = nextKey) }
-                                    },
-                                )
-                            }
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
-                            // 4. 完成与审批通知
-                            val notifySummaryOn = settings.notifyTurnComplete || settings.notifyNeedsAction
-                            ToggleRow(
-                                label = "完成与审批通知",
-                                checked = notifySummaryOn,
-                                hint = "任务完成或等待确认时推送系统通知",
-                            ) {
-                                val next = !notifySummaryOn
-                                viewModel.set { it.copy(notifyTurnComplete = next, notifyNeedsAction = next) }
-                            }
-                        }
-                    }
-
-                    // ---- 03 高级与本机运行时（默认折叠，保留全部存量设置） ----
-                    PrtsSectionLabel(index = "03", title = "高级与本机运行时")
+                    // ---- 高级与本机运行时（单行抽屉，默认折叠，保留全部存量设置） ----
+                    val advRotation by animateFloatAsState(
+                        targetValue = if (advancedOpen) 90f else 0f,
+                        label = "advChevron",
+                    )
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -513,32 +595,32 @@ fun SettingsScreen(onClose: () -> Unit, viewModel: SettingsViewModel = hiltViewM
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 46.dp)
                                 .clickable(role = Role.Button) { advancedOpen = !advancedOpen }
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = if (advancedOpen) "收起全部高级选项" else "展开全部高级选项与本机运行时",
-                                    style = DsType.std14Strong,
-                                    color = colors.labelPrimary,
-                                )
-                                Text(
-                                    text = "语言 · 外观细调 · 模型与代理 · 内置/Termux 运行时 · 插件 · 数据与更新",
-                                    style = DsType.caption11,
-                                    color = colors.labelTertiary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
                             Icon(
-                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
                                 tint = colors.labelTertiary,
                                 modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(DsShapes.chip),
+                                    .size(16.dp)
+                                    .graphicsLayer { rotationZ = advRotation },
+                            )
+                            Text(
+                                text = "高级与本机运行时",
+                                style = DsType.small13,
+                                color = colors.labelSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Tailscale · 模型 · 插件",
+                                style = DsType.caption11,
+                                color = colors.labelTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
