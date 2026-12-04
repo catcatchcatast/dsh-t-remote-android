@@ -380,18 +380,21 @@ fun SessionDrawer(
         sessions.filter { it.sessionId !in archivedIds && !it.blank }
     }
     val archivedSessions = remember(sessions, archivedIds) {
-        sessions.filter { it.sessionId in archivedIds }
+        sessions.filter { it.sessionId in archivedIds && it.origin != "subagent" }
     }
     val archivedSorted = remember(archivedSessions) {
         archivedSessions.sortedByDescending(SessionRow::updatedAt)
     }
 
-    // Subagents nest under the session that spawned them. `origin` is the discriminator, not
-    // `parentSessionId` — an ordinary fork sets a parent too, and a fork is a session in its own
-    // right that belongs at the top level.
+    // Subagents are never rendered in the sidebar (minimum hierarchy is session; subagents remain
+    // reachable from the chat top bar's Team / Subagents controls). Keep `childrenByParent` only for
+    // workspace-level attention badges and exclude every subagent from top-level rows.
     val childrenByParent = remember(listable) { indexSubagents(listable, sessionsById) }
-    val nestedIds = remember(childrenByParent) {
-        childrenByParent.values.flatten().mapTo(HashSet()) { it.sessionId }
+    val nestedIds = remember(listable, childrenByParent) {
+        buildSet {
+            childrenByParent.values.forEach { list -> list.forEach { add(it.sessionId) } }
+            listable.forEach { if (it.origin == "subagent") add(it.sessionId) }
+        }
     }
     // Every session between the open one and the root, so its ancestors default to open.
     val openPath = remember(currentSessionId, sessionsById) {
@@ -450,33 +453,12 @@ fun SessionDrawer(
     val pinnedIdSet = remember(pinnedIds) { pinnedIds?.toHashSet() }
     val pinnedRows = remember(pinnedIds, sessionsById, archivedIds) {
         pinnedIds.orEmpty().mapNotNull { id ->
-            sessionsById[id]?.takeIf { !it.blank && it.sessionId !in archivedIds }
+            sessionsById[id]?.takeIf { !it.blank && it.sessionId !in archivedIds && it.origin != "subagent" }
         }
     }
 
-    /** Depth-first expansion of one top-level session, honouring each row's collapse state. */
-    fun subtree(root: SessionRow): List<Pair<SessionRow, Int>> {
-        val direct = childrenByParent[root.sessionId]
-        val liftedRoot = reorder.draggedId == root.sessionId && reorder.groupKey != PROJECTS_GROUP
-        if (direct.isNullOrEmpty() || !isExpanded(root.sessionId) || liftedRoot) {
-            return listOf(root to 0)
-        }
-        val out = mutableListOf<Pair<SessionRow, Int>>()
-        val visited = HashSet<String>()
-        fun walk(row: SessionRow, depth: Int) {
-            if (!visited.add(row.sessionId)) return
-            out += row to depth
-            val children = childrenByParent[row.sessionId].orEmpty()
-            // A lifted session carries its subagents with it, but draws as one row: the children are
-            // tucked away until it lands, so what is under the finger is a single, known height.
-            val lifted = reorder.draggedId == row.sessionId && reorder.groupKey != PROJECTS_GROUP
-            if (children.isEmpty() || !isExpanded(row.sessionId) || lifted) return
-            val ordered = if (sortByRecency) children.sortedByDescending(SessionRow::updatedAt) else children
-            ordered.forEach { walk(it, depth + 1) }
-        }
-        walk(root, 0)
-        return out
-    }
+    /** Left sidebar minimum hierarchy is session — subagents are not expanded in the drawer. */
+    fun subtree(root: SessionRow): List<Pair<SessionRow, Int>> = listOf(root to 0)
 
     fun openSession(sessionId: String) {
         // A lifted row is put down where it stands before anything else opens.
@@ -997,7 +979,7 @@ fun SessionDrawer(
                                 SessionRowItem(
                                     session = session,
                                     index = rowIndex,
-                                    isCurrent = session.sessionId == currentSessionId,
+                                    isCurrent = session.sessionId == currentSessionId || session.sessionId in openPath,
                                     store = store,
                                     scope = scope,
                                     // A held row is placed by the finger, so the list's own slide must not
@@ -1009,12 +991,12 @@ fun SessionDrawer(
                                     onNotice = { toast.second(it) },
                                     depth = depth,
                                     pinned = pinnedIdSet?.let { session.sessionId in it },
-                                    workspaceLabel = otherRowBadge?.label,
+                                    workspaceLabel = otherRowBadge?.displayLabel,
                                     hostStatusState = otherRowBadge?.state,
                                     inProjectTree = byProject && block != null,
-                                    childCount = childrenByParent[session.sessionId].orEmpty().size,
-                                    childrenExpanded = isExpanded(session.sessionId),
-                                    onToggleChildren = { toggleChildren(session.sessionId) },
+                                    childCount = 0,
+                                    childrenExpanded = false,
+                                    onToggleChildren = {},
                                     onOpen = { openSession(session.sessionId) },
                                 )
                             }
@@ -1036,7 +1018,7 @@ fun SessionDrawer(
                             SessionRowItem(
                                 session = session,
                                 index = index,
-                                isCurrent = session.sessionId == currentSessionId,
+                                isCurrent = session.sessionId == currentSessionId || session.sessionId in openPath,
                                 store = store,
                                 scope = scope,
                                 reorder = reorder,
@@ -1045,9 +1027,9 @@ fun SessionDrawer(
                                 pinned = true,
                                 workspaceLabel = workspaceTitleBySessionId[session.sessionId],
                                 hostStatusState = resolveHostBadge(session.sessionId, hostBadges)?.state,
-                                childCount = childrenByParent[session.sessionId].orEmpty().size,
-                                childrenExpanded = isExpanded(session.sessionId),
-                                onToggleChildren = { toggleChildren(session.sessionId) },
+                                childCount = 0,
+                                childrenExpanded = false,
+                                onToggleChildren = {},
                                 onOpen = { openSession(session.sessionId) },
                             )
                         }
@@ -1161,7 +1143,7 @@ fun SessionDrawer(
                                     SessionRowItem(
                                         session = session,
                                         index = entry.rowIndex,
-                                        isCurrent = session.sessionId == currentSessionId,
+                                        isCurrent = session.sessionId == currentSessionId || session.sessionId in openPath,
                                         store = store,
                                         scope = scope,
                                         modifier = if (held) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
@@ -1173,9 +1155,9 @@ fun SessionDrawer(
                                         pinned = pinnedIdSet?.let { session.sessionId in it },
                                         workspaceLabel = workspaceTitleBySessionId[session.sessionId],
                                         hostStatusState = resolveHostBadge(session.sessionId, hostBadges)?.state,
-                                        childCount = childrenByParent[session.sessionId].orEmpty().size,
-                                        childrenExpanded = isExpanded(session.sessionId),
-                                        onToggleChildren = { toggleChildren(session.sessionId) },
+                                        childCount = 0,
+                                        childrenExpanded = false,
+                                        onToggleChildren = {},
                                         onOpen = { openSession(session.sessionId) },
                                     )
                                 }
