@@ -35,13 +35,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.*
 import com.labteto.dshmobile.ui.components.HoverTooltip
 import com.labteto.dshmobile.ui.components.horizontalWheelScroll
@@ -350,36 +353,24 @@ fun Composer(
     // The card is drawn over the tray's lower edge, which is what makes the two read as one unit
     // with the tray sliding out from behind the card.
     TrayAboveCard(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         tray = { AttachmentTray(attachments, onRemoveAttachment, onRetryAttachment) },
     ) {
     val isDark = DsTheme.isDark
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize()
-            .prtsTopCatchlight(isDark)
-            .prtsTopSpecularBeam(colors.accent),
+            .animateContentSize(),
         shape = DsShapes.composer,
-        color = colors.composerCard,
-        border = BorderStroke(1.dp, if (fieldFocused) colors.accent else colors.borderL2),
-        shadowElevation = if (lifted) 12.dp else 0.dp,
+        color = colors.bgLayer1,
+        border = BorderStroke(1.dp, if (fieldFocused) colors.accentBorder else colors.borderL2),
+        shadowElevation = if (lifted) 10.dp else 0.dp,
     ) {
         BoxWithConstraints {
-            // Reserve the action row before measuring any draft content, including attachments.
-            // The row below is unweighted, so this column measures it first at its full height and
-            // hands the editor only what is left; the editor scrolls inside that. 0.13.0 fixed
-            // exactly this bug (`ca3e66e`), 0.19.0's redesign deleted the weights (`37ed212`), and
-            // every composer that ChatScreen bounded to the post-keyboard space then measured the
-            // action row at zero height. See #87.
-            //
-            // A weight needs a bound to divide. With no maximum there is no space "left over", and
-            // a weight would hand the editor zero height instead of its natural lines, so an
-            // unbounded caller (the layout tests, a preview) keeps the plain wrapping column.
             val bounded = constraints.hasBoundedHeight
             Column(
-                Modifier.padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(DsSpacing.small),
+                Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Column(
                     Modifier
@@ -420,28 +411,26 @@ fun Composer(
                         }
                     }
                 }
-                TextField(
+                val fieldInteraction = remember { MutableInteractionSource() }
+                val fieldVisual = remember(references, colors.accent, colors.accentTertiary) {
+                    ReferenceTransformation(references, androidx.compose.ui.text.SpanStyle(color = colors.accent, background = colors.accentTertiary))
+                }.let { base ->
+                    voice?.pending?.invoke(base, editor.text, editor.selection.end) ?: base
+                }
+                @OptIn(ExperimentalMaterial3Api::class)
+                BasicTextField(
                     value = editor,
                     onValueChange = applyEdit,
-                    visualTransformation = remember(references, colors.accent, colors.accentTertiary) {
-                        ReferenceTransformation(references, androidx.compose.ui.text.SpanStyle(color = colors.accent, background = colors.accentTertiary))
-                    }.let { base ->
-                        // What is being heard is painted at the caret and is not in the draft
-                        // until the take ends (see ComposerVoice.pending).
-                        voice?.pending?.invoke(base, editor.text, editor.selection.end) ?: base
-                    },
-                    // The height is decided by the column above, which gives the action row its
-                    // space first; the field takes what is left and scrolls past it. The minimum
-                    // only guarantees a line to tap when the drawer is at its cap.
+                    visualTransformation = fieldVisual,
+                    cursorBrush = SolidColor(colors.accent),
+                    interactionSource = fieldInteraction,
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 34.dp)
                         .fillMaxWidth()
                         .onSizeChanged { fieldWidthPx = it.width }
                         .focusRequester(fieldFocus)
                         .onFocusChanged { fieldFocused = it.isFocused }
                         .onPreviewKeyEvent { event ->
-                            // Paste: a copied image or file goes to the attachment tray, anything with
-                            // text in it is left to the field's own paste.
                             if (event.type == KeyEventType.KeyDown && isPasteChord(event)) {
                                 val files = onPasteFiles
                                 if (files != null && files()) return@onPreviewKeyEvent true
@@ -459,63 +448,57 @@ fun Composer(
                                 ComposerKeyOutcome.Default -> false
                             }
                         },
-                    // No `keyboardActions` here. The field is multi-line, so it carries the default IME
-                    // action and the on-screen return key inserts a newline — which means an
-                    // `onSend` action could never fire, and the one that used to sit here never did.
-                    // The send key is the button. With a hardware keyboard Enter and Ctrl/Cmd+Enter
-                    // send and Shift+Enter adds a line (see decideComposerKey); the soft keyboard is
-                    // never answered there, so a phone is exactly as it was.
                     enabled = enabled,
-                    placeholder = {
-                        Text(
-                            // Mid-turn the composer's message steers the running turn, and the
-                            // placeholder says so instead of offering the same "Message the agent"
-                            // as an idle session. Both are the same field and the same button.
-                            stringResource(
-                                if (running) Res.string.ink_chat_steer_hint else Res.string.chat_composer_hint,
-                            ),
-                            style = DsType.std14,
-                            color = colors.labelTertiary,
-                        )
-                    },
                     minLines = 1,
                     maxLines = 8,
-                    // A paragraph in a card two thumb-heights tall is where people give up editing,
-                    // so a draft long enough to lift the drawer also gets a page of its own. That
-                    // button only exists while that is true: a one-line message keeps the composer
-                    // people already know, and the row below is already full at that point.
-                    //
-                    // The microphone, on a phone that can dictate, is in the same slot and always
-                    // there, ahead of the expand button. It goes here and not in that row because
-                    // the row has no 48dp to spare (see Android's DictationMicButton).
-                    trailingIcon = if (expanded || micShown) {
-                        {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (micVoice != null) micVoice.micButton()
-                                if (expanded) {
-                                    DsIconButton(
-                                        icon = DsIcons.OpenInFull,
-                                        contentDescription = stringResource(Res.string.chat_composer_expand),
-                                        onClick = { fullScreen = true },
-                                    )
+                    textStyle = DsType.small13.copy(color = colors.labelPrimary),
+                    decorationBox = { innerTextField ->
+                        TextFieldDefaults.DecorationBox(
+                            value = editor.text,
+                            innerTextField = innerTextField,
+                            enabled = enabled,
+                            singleLine = false,
+                            visualTransformation = fieldVisual,
+                            interactionSource = fieldInteraction,
+                            placeholder = {
+                                Text(
+                                    stringResource(
+                                        if (running) Res.string.ink_chat_steer_hint else Res.string.chat_composer_hint,
+                                    ),
+                                    style = DsType.small13,
+                                    color = colors.labelTertiary,
+                                )
+                            },
+                            trailingIcon = if (expanded || micShown) {
+                                {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (micVoice != null) micVoice.micButton()
+                                        if (expanded) {
+                                            DsIconButton(
+                                                icon = DsIcons.OpenInFull,
+                                                contentDescription = stringResource(Res.string.chat_composer_expand),
+                                                onClick = { fullScreen = true },
+                                            )
+                                        }
+                                    }
                                 }
-                            }
-                        }
-                    } else {
-                        null
+                            } else {
+                                null
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                                cursorColor = colors.accent,
+                                focusedTextColor = colors.labelPrimary,
+                                unfocusedTextColor = colors.labelPrimary,
+                            ),
+                        )
                     },
-                    textStyle = DsType.std14,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                        cursorColor = colors.accent,
-                        focusedTextColor = colors.labelPrimary,
-                        unfocusedTextColor = colors.labelPrimary,
-                    ),
                 )
 
                 if (preparing) Text(stringResource(Res.string.photos_preparing), style = DsType.caption11)
@@ -527,16 +510,16 @@ fun Composer(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (onOpenSheet != null) {
                         CircleAction(
                             icon = DsIcons.Add,
                             description = stringResource(Res.string.chat_composer_commands),
-                            size = 38,
+                            size = 32,
                             background = colors.bgLayer2,
-                            tint = colors.labelPrimary,
+                            tint = colors.labelSecondary,
                             borderColor = colors.borderL2,
                             enabled = controlsEnabled,
                             onClick = onOpenSheet,
@@ -548,9 +531,9 @@ fun Composer(
                         CircleAction(
                             icon = DsIcons.AttachFile,
                             description = stringResource(Res.string.chat_composer_attach_file),
-                            size = 38,
+                            size = 32,
                             background = colors.bgLayer2,
-                            tint = colors.labelPrimary,
+                            tint = colors.labelSecondary,
                             borderColor = colors.borderL2,
                             enabled = controlsEnabled,
                             onClick = onAttachFile,
@@ -562,9 +545,9 @@ fun Composer(
                         CircleAction(
                             icon = FeatherIcons.AtSign,
                             description = stringResource(Res.string.harness_add_reference),
-                            size = 38,
+                            size = 32,
                             background = colors.bgLayer2,
-                            tint = colors.labelPrimary,
+                            tint = colors.labelSecondary,
                             borderColor = colors.borderL2,
                             enabled = controlsEnabled,
                             onClick = onAddReference,
@@ -614,33 +597,32 @@ fun Composer(
                     // The send button lights up as the draft becomes sendable rather than switching
                     // colour in one frame, and gives a small pop when it does, so the change that
                     // makes it pressable is noticed without looking for it.
+                    val activeSendFill = if (isDark) colors.accent.copy(alpha = 0.22f) else colors.buttonInfoFill
+                    val activeSendTint = if (isDark) colors.accentHover else colors.onAccent
                     val sendFill by animateColorAsState(
-                        if (canSend) colors.buttonInfoFill else colors.buttonPrimaryDimmed,
+                        if (canSend) activeSendFill else colors.bgLayer2,
                         DsAnimations.tabSwapColor,
                         label = "sendFill",
                     )
                     val sendTint by animateColorAsState(
-                        if (canSend) colors.onAccent else colors.labelTertiary,
+                        if (canSend) activeSendTint else colors.labelTertiary,
                         DsAnimations.tabSwapColor,
                         label = "sendTint",
                     )
                     val sendScale by animateFloatAsState(
-                        if (canSend) 1f else 0.92f,
+                        if (canSend) 1f else 0.94f,
                         spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium),
                         label = "sendScale",
                     )
-                    // Mid-turn a message can steer the running turn or wait for it to end, and the
-                    // sticky choice lives two taps away in the + sheet. Holding send makes the choice
-                    // for this message alone, the way a hold anywhere else opens what a thing can do.
                     val sendWith = onSendWith?.takeIf { running && canSend }
                     CircleAction(
                         icon = DsIcons.ArrowUpward,
                         description = stringResource(Res.string.chat_composer_send),
-                        size = 40,
+                        size = 34,
                         background = sendFill,
                         tint = sendTint,
                         shape = DsShapes.ctaChamfer,
-                        borderColor = if (canSend) null else colors.borderL2,
+                        borderColor = if (canSend) (if (isDark) colors.accentBorder else null) else colors.borderL2,
                         enabled = canSend,
                         modifier = Modifier.graphicsLayer { scaleX = sendScale; scaleY = sendScale },
                         onClick = { submitDraft { currentOnSend?.invoke(it) } },
@@ -678,7 +660,7 @@ fun Composer(
                         CircleAction(
                             icon = null,
                             description = stringResource(Res.string.chat_composer_stop),
-                            size = 40,
+                            size = 34,
                             background = colors.error,
                             tint = Color.White,
                             shape = DsShapes.control,
@@ -979,46 +961,35 @@ private fun PermissionChip(
         } else {
             Row(
                 modifier = Modifier
-                    // Drawn 36dp like every other chip, inside a 48dp target: 24dp of chip was the smallest
-                    // target in the composer for a setting that decides whether the agent can run commands
-                    // unasked.
-                    .minimumInteractiveComponentSize()
-                    .heightIn(min = DsSizes.chip)
-                    .clip(DsShapes.pillFull)
-                    .background(colors.bgLayer3)
-                    .border(1.dp, colors.borderL2, DsShapes.pillFull)
-                    // Never gated on `pending`: the switch in flight always ends (see PermissionSwitch),
-                    // but a chip that went dead while it waited was exactly how one that never ended
-                    // took the whole control with it. A second pick simply replaces the first.
+                    .height(30.dp)
+                    .clip(DsShapes.chip)
+                    .background(colors.bgLayer2)
+                    .border(1.dp, colors.borderL2, DsShapes.chip)
                     .clickable(enabled = enabled) {
                         haptics.tap()
                         menuOpen = true
                     }
                     .wrapContentHeight(Alignment.CenterVertically)
-                    // 10dp, not 12: on a 360dp phone (a Flip's inner screen) the row leaves the chip
-                    // 144dp, and "Workspace Write" in the Android 17 font is 145dp of chip at 12dp, so
-                    // it read "Workspace Wri…" with nothing else in the row to blame. The Android 15
-                    // font is about 2dp narrower, which is why a test on that image alone says it fits.
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 8.dp)
                     .then(
                         if (pending != null) {
-                            Modifier.skeleton(colors.bgLayer2, colors.hover, DsShapes.pillFull)
+                            Modifier.skeleton(colors.bgLayer2, colors.hover, DsShapes.chip)
                         } else {
                             Modifier
                         },
                     ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(
                     DsIcons.Shield,
                     contentDescription = stringResource(Res.string.permission_preset),
                     tint = if (effective == FULL_ACCESS_PRESET) colors.warnLabel else colors.labelSecondary,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(13.dp),
                 )
                 Text(
                     label,
-                    style = DsType.small13,
+                    style = DsType.caption11,
                     color = colors.labelSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1428,8 +1399,8 @@ private fun CircleAction(
     }
     Box(
         modifier = modifier
-            .width(maxOf(size.dp, 40.dp))
-            .height(maxOf(size.dp, 44.dp))
+            .width(maxOf(size.dp, 36.dp))
+            .height(maxOf(size.dp, 40.dp))
             .clip(shape)
             .semantics { this.contentDescription = description }
             .then(

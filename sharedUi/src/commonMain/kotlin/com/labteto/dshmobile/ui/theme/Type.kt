@@ -101,27 +101,27 @@ object DsType {
     val buttonLarge = text(FontWeight.SemiBold, 15, 22)
     val tabText = text(FontWeight.Medium, 13, 20)
     val dockTitle = text(FontWeight.Medium, 13, 20)
-    val statsText = text(FontWeight.Normal, 12, 18, mono = true)
+    val statsText = text(FontWeight.Normal, 11, 16, mono = true)
     /** Monospace metadata in cards ("$ npm test -- --run"). */
-    val mono13 = text(FontWeight.Normal, 13, 21, mono = true)
-    val mono12 = text(FontWeight.Normal, 12, 19, mono = true)
+    val mono13 = text(FontWeight.Normal, 13, 20, mono = true)
+    val mono12 = text(FontWeight.Normal, 11, 17, mono = true)
 
     /** Generic list/meta row paragraph (kept from the pre-Ink scale; several screens still read it). */
-    val rowText = text(FontWeight.Normal, 14, 22)
+    val rowText = text(FontWeight.Normal, 14, 21)
 
     // ---- Markdown ------------------------------------------------------------
 
-    val mdH1 = text(FontWeight.Bold, 24, 34, letterSpacing = -0.6f)
-    val mdH2 = text(FontWeight.Bold, 22, 32, letterSpacing = -0.5f)
-    val mdH3 = text(FontWeight.SemiBold, 19, 29, letterSpacing = -0.3f)
-    val mdH4 = text(FontWeight.SemiBold, 16, 27)
-    val mdBody = text(FontWeight.Normal, 16, 26)
-    val mdSmall = text(FontWeight.Normal, 14, 23)
-    val mdCode = text(FontWeight.Normal, 13, 22, mono = true)
+    val mdH1 = text(FontWeight.Bold, 20, 29, letterSpacing = -0.5f)
+    val mdH2 = text(FontWeight.Bold, 18, 26, letterSpacing = -0.4f)
+    val mdH3 = text(FontWeight.SemiBold, 16, 24, letterSpacing = -0.25f)
+    val mdH4 = text(FontWeight.SemiBold, 14, 22)
+    val mdBody = text(FontWeight.Normal, 14, 23)
+    val mdSmall = text(FontWeight.Normal, 13, 20)
+    val mdCode = text(FontWeight.Normal, 12, 19, mono = true)
 
     // ---- Chat ----------------------------------------------------------------
 
-    val bubbleText = text(FontWeight.Normal, 16, 26)
+    val bubbleText = text(FontWeight.Normal, 14, 22)
 }
 
 /** Material 3 mapping: sizes follow DsType, colors come from DsColors. */

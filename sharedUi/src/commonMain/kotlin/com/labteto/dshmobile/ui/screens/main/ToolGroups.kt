@@ -215,7 +215,21 @@ private fun foldTurnProcess(rows: List<TranscriptRow>): List<TranscriptRow> {
         if (keep) { flush(); folded += row } else run += row
     }
     flush()
-    folded += rows.subList(answerIndex, rows.size)
+    folded += rows[answerIndex]
+    // Also fold any trailing contiguous work steps after an intermediate narration/answer
+    // (for example, a turn that emitted text then ran several thinking+tool steps before stopping).
+    for (index in answerIndex + 1 until rows.size) {
+        val row = rows[index]
+        val isWork = row is TranscriptRow.Tools ||
+            ((row as? TranscriptRow.Message)?.node as? AssistantMessageNode)?.let { !it.streaming && it.plainText.isBlank() } == true
+        if (isWork) {
+            run += row
+        } else {
+            flush()
+            folded += row
+        }
+    }
+    flush()
     return folded
 }
 
@@ -241,33 +255,36 @@ internal fun ToolGroupRow(calls: List<ToolCallNode>, context: ChatNodeContext) {
             .fillMaxWidth()
             .clip(DsShapes.block)
             .background(colors.bgLayer1)
-            .border(1.dp, if (running) colors.accentBorder else colors.borderL2, DsShapes.block)
-            .prtsTopCatchlight(isDark)
-            .prtsCornerTriangle(if (running) colors.accent else colors.borderL3, size = 5.dp),
+            .border(1.dp, if (running) colors.accentBorder else colors.borderL1, DsShapes.block),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 38.dp)
+                .heightIn(min = 32.dp)
                 .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
                 FeatherIcons.ChevronRight,
                 null,
-                Modifier.size(13.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f },
-                tint = colors.labelTertiary,
+                Modifier.size(12.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f },
+                tint = if (running) colors.accent else colors.labelTertiary,
             )
             if (running) {
-                StateDot(StateDotState.Running, size = 6.dp)
+                StateDot(StateDotState.Running, size = 5.dp)
             } else {
-                PrtsInvertedTag("TOOLS")
+                Icon(
+                    FeatherIcons.Terminal,
+                    null,
+                    Modifier.size(13.dp),
+                    tint = colors.labelTertiary,
+                )
             }
             Text(
                 stringResource(Res.string.chat_tool_group_count, localizedCount(calls.size)),
-                style = DsType.small13,
+                style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
                 color = colors.labelSecondary,
             )
             if (failed > 0) {
@@ -358,24 +375,24 @@ internal fun ProcessRow(row: TranscriptRow.Process, context: ChatNodeContext) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 38.dp)
+                .heightIn(min = 34.dp)
                 .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Icon(
                 FeatherIcons.ChevronRight,
                 null,
-                Modifier.size(13.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f },
-                tint = colors.labelTertiary,
+                Modifier.size(12.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f },
+                tint = colors.accent,
             )
             PrtsInvertedTag("TRACE")
             Text(
                 stringResource(Res.string.chat_process_title) + " · " +
                     pluralStringResource(Res.plurals.trajectory_step_count, row.steps, localizedCount(row.steps)),
-                style = DsType.small13,
-                color = colors.labelSecondary,
+                style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                color = colors.labelPrimary,
                 maxLines = 1,
             )
             Spacer(Modifier.weight(1f))

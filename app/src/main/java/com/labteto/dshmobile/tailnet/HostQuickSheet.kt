@@ -107,29 +107,40 @@ fun HostQuickSheet(
                 .fillMaxWidth()
                 .prtsTopSpecularBeam(colors.accent),
         ) {
-            // Halftone PRTS sheet header
+            // Halftone PRTS sheet header (matching HTML html_light_hosts / html_dark_hosts)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .prtsHalftone(isDark)
-                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PrtsInvertedTag("NODES")
-                Text(
-                    text = "远程主机",
-                    style = DsType.std14Strong,
-                    color = colors.labelPrimary,
-                )
-                if (meshPeers.isNotEmpty()) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PrtsInvertedTag("NODES")
+                        Text(
+                            text = "远程主机",
+                            style = DsType.std14Strong,
+                            color = colors.labelPrimary,
+                        )
+                        if (meshPeers.isNotEmpty()) {
+                            Text(
+                                text = "$onlineCount/${meshPeers.size} 在线",
+                                style = DsType.mono12,
+                                color = colors.onlineStatus,
+                            )
+                        }
+                    }
                     Text(
-                        text = "$onlineCount/${meshPeers.size} 在线",
-                        style = DsType.mono12,
-                        color = colors.onlineStatus,
+                        text = "Tailscale 58942 直连",
+                        style = DsType.mono12.copy(fontSize = 11.sp),
+                        color = colors.labelTertiary,
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 DsIconButton(
                     icon = DsIcons.Close,
                     contentDescription = "关闭",
@@ -144,48 +155,40 @@ fun HostQuickSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .verticalScroll(rememberScrollState()),
             ) {
                 if (meshPeers.isEmpty()) {
-                    Surface(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .prtsTopCatchlight(isDark),
-                        shape = DsShapes.block,
-                        color = colors.bgLayer2,
-                        border = BorderStroke(1.dp, colors.borderL2),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            StateDot(
-                                state = if (!currentHostName.isNullOrBlank()) StateDotState.Done else StateDotState.Idle,
-                                size = 7.dp,
+                        StateDot(
+                            state = if (!currentHostName.isNullOrBlank()) StateDotState.Done else StateDotState.Idle,
+                            size = 7.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = currentHostName?.takeIf { it.isNotBlank() } ?: "尚未配对多台电脑",
+                                style = DsType.std14Strong,
+                                color = colors.labelPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = currentHostName?.takeIf { it.isNotBlank() } ?: "尚未配对多台电脑",
-                                    style = DsType.std14Strong,
-                                    color = colors.labelPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "点击下方「扫码添加新电脑」即可直连并聚合多机工作区",
-                                    style = DsType.caption11,
-                                    color = colors.labelTertiary,
-                                )
-                            }
+                            Text(
+                                text = "点击下方「扫码添加新电脑」即可直连并聚合多机工作区",
+                                style = DsType.caption11,
+                                color = colors.labelTertiary,
+                            )
                         }
                     }
                 } else {
-                    meshPeers.forEach { peer ->
+                    meshPeers.forEachIndexed { idx, peer ->
+                        if (idx > 0) {
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
+                        }
                         val state = meshBadges[peer.id]?.state ?: PeerConnectionState.OFFLINE
                         val dotState = when (state) {
                             PeerConnectionState.CONNECTED -> StateDotState.Done
@@ -200,148 +203,123 @@ fun HostQuickSheet(
                         val cleanAddr = peer.baseUrl.removePrefix("http://").removePrefix("https://")
                         val busy = restartingPeerId == peer.id
 
-                        Surface(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .prtsTopCatchlight(isDark)
-                                .then(
-                                    if (state == PeerConnectionState.CONNECTED) {
-                                        Modifier.prtsCornerTriangle(colors.onlineStatus.copy(alpha = 0.7f), size = 5.dp)
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
-                            shape = DsShapes.block,
-                            color = colors.bgLayer2,
-                            border = BorderStroke(
-                                1.dp,
-                                if (state == PeerConnectionState.CONNECTED) colors.borderL2 else colors.borderL1,
-                            ),
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            StateDot(state = dotState, size = 6.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                StateDot(state = dotState, size = 7.dp)
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = peer.label,
-                                            style = DsType.std14Strong,
-                                            color = colors.labelPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (peer.shortName.isNotBlank()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(DsShapes.chip)
-                                                    .background(colors.accent.copy(alpha = 0.14f))
-                                                    .border(1.dp, colors.accentBorder, DsShapes.chip)
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                            ) {
-                                                Text(
-                                                    text = peer.shortName,
-                                                    style = DsType.mono12.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                                    color = colors.accent,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = statusText,
-                                            style = DsType.caption11,
-                                            color = when (state) {
-                                                PeerConnectionState.CONNECTED -> colors.onlineStatus
-                                                PeerConnectionState.CONNECTING -> colors.warnLabel
-                                                PeerConnectionState.OFFLINE -> colors.labelTertiary
-                                            },
-                                        )
-                                    }
                                     Text(
-                                        text = cleanAddr,
-                                        style = DsType.mono12.copy(fontSize = 11.sp),
-                                        color = colors.labelTertiary,
+                                        text = peer.label,
+                                        style = DsType.small13Strong,
+                                        color = colors.labelPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
-                                }
-                                // Compact PRTS alias/codename edit button
-                                Row(
-                                    modifier = Modifier
-                                        .clip(DsShapes.chip)
-                                        .background(colors.bgLayer1)
-                                        .border(1.dp, colors.borderL2, DsShapes.chip)
-                                        .clickable(role = Role.Button) {
-                                            aliasTarget = peer
+                                    if (peer.shortName.isNotBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(DsShapes.chip)
+                                                .background(colors.accent.copy(alpha = 0.14f))
+                                                .border(1.dp, colors.accentBorder, DsShapes.chip)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        ) {
+                                            Text(
+                                                text = peer.shortName,
+                                                style = DsType.mono12.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                                color = colors.accent,
+                                                maxLines = 1,
+                                            )
                                         }
-                                        .padding(horizontal = 7.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Icon(
-                                        DsIcons.Edit,
-                                        contentDescription = "设置代号",
-                                        tint = colors.labelSecondary,
-                                        modifier = Modifier.size(12.dp),
-                                    )
+                                    }
                                     Text(
-                                        text = "代号",
-                                        style = DsType.caption11.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.labelSecondary,
+                                        text = statusText,
+                                        style = DsType.caption11,
+                                        color = when (state) {
+                                            PeerConnectionState.CONNECTED -> colors.onlineStatus
+                                            PeerConnectionState.CONNECTING -> colors.warnLabel
+                                            PeerConnectionState.OFFLINE -> colors.labelTertiary
+                                        },
                                     )
                                 }
-                                // Compact PRTS restart button
-                                Row(
-                                    modifier = Modifier
-                                        .clip(DsShapes.chip)
-                                        .background(colors.bgLayer1)
-                                        .border(1.dp, colors.borderL2, DsShapes.chip)
-                                        .clickable(role = Role.Button, enabled = !busy) {
-                                            restartTarget = peer
-                                        }
-                                        .padding(horizontal = 7.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    RestartIcon(tint = colors.labelSecondary, modifier = Modifier.size(12.dp))
-                                    Text(
-                                        text = if (busy) "重启中" else "重启",
-                                        style = DsType.caption11.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.labelSecondary,
-                                    )
-                                }
+                                Text(
+                                    text = cleanAddr,
+                                    style = DsType.mono12.copy(fontSize = 11.sp),
+                                    color = colors.labelTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            // Clean ghost PRTS alias button
+                            Row(
+                                modifier = Modifier
+                                    .clip(DsShapes.chip)
+                                    .clickable(role = Role.Button) { aliasTarget = peer }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    DsIcons.Edit,
+                                    contentDescription = "设置代号",
+                                    tint = colors.labelSecondary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "代号",
+                                    style = DsType.caption11,
+                                    color = colors.labelSecondary,
+                                )
+                            }
+                            // Clean ghost PRTS restart button
+                            Row(
+                                modifier = Modifier
+                                    .clip(DsShapes.chip)
+                                    .clickable(role = Role.Button, enabled = !busy) { restartTarget = peer }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                RestartIcon(tint = colors.labelSecondary, modifier = Modifier.size(12.dp))
+                                Text(
+                                    text = if (busy) "重启中" else "重启",
+                                    style = DsType.caption11,
+                                    color = colors.labelSecondary,
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Bottom CTA block
+            // Bottom CTA block (edge-to-edge hairline + HTML .g-cta dark cyan glass / light vivid orange)
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderL1))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.bgLayer1)
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 4.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val ctaFill = if (isDark) colors.accent.copy(alpha = 0.20f) else colors.accent
+                val ctaInk = if (isDark) colors.accentHover else colors.onAccent
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .height(40.dp)
                         .clip(DsShapes.ctaChamfer)
-                        .background(colors.accent)
+                        .background(ctaFill)
+                        .then(if (isDark) Modifier.border(1.dp, colors.accentBorder, DsShapes.ctaChamfer) else Modifier)
                         .clickable(role = Role.Button) {
                             onDismiss()
                             onOpenQrScan()
@@ -349,12 +327,12 @@ fun HostQuickSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    QrScanIcon(tint = colors.onAccent, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
+                    QrScanIcon(tint = ctaInk, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         text = "扫码添加新电脑",
-                        style = DsType.std14Strong,
-                        color = colors.onAccent,
+                        style = DsType.small13Strong,
+                        color = ctaInk,
                     )
                 }
                 DsButton(

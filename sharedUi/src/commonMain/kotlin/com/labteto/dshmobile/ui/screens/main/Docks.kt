@@ -554,7 +554,7 @@ fun StatsFooter(
                 .clickable { expanded = !expanded },
         ) {
             val lineWidth = maxWidth
-            com.labteto.dshmobile.ui.components.SideScroll(fadeColor = colors.bgBase, modifier = Modifier.fillMaxWidth()) {
+            com.labteto.dshmobile.ui.components.SideScroll(fadeColor = colors.sidebar, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     parts.joinToString(" · "),
                     style = DsType.statsText,
@@ -564,7 +564,7 @@ fun StatsFooter(
                     softWrap = false,
                     modifier = Modifier
                         .widthIn(min = lineWidth)
-                        .padding(vertical = 3.dp),
+                        .padding(vertical = 2.dp),
                 )
             }
         }

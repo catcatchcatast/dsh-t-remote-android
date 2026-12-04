@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import com.labteto.dshmobile.ui.adaptive.tabletopRegions
 import com.labteto.dshmobile.ui.components.AmbientOrbBackdrop
 import com.labteto.dshmobile.ui.components.AnimatedPresence
 import com.labteto.dshmobile.ui.components.DsToastHost
+import com.labteto.dshmobile.ui.components.prtsTopSpecularBeam
 import com.labteto.dshmobile.ui.theme.DsAnimations
 import com.labteto.dshmobile.ui.theme.DsSpacing
 import com.labteto.dshmobile.ui.theme.DsTheme
@@ -401,74 +403,65 @@ fun ChatContent(
                         )
                     }
 
-                    Composer(
-                        // In flow the composer may grow to 60% of what the keyboard left, because
-                        // the conversation above it still has the rest. Lifted it covers the
-                        // conversation, so it stops at 45%: the drawer is a place to write, not a
-                        // page that hides what is being answered.
-                        modifier = Modifier.heightIn(max = if (composerLifted) composerDrawerHeight else composerMaxHeight),
-                        lifted = composerLifted,
-                        onLineCountChange = {
-                            composerLines = it
-                            onComposerLines(it)
-                        },
-                        references = composer.references,
-                        onAddReference = composerExtras.onAddReference,
-                        onOpenReference = composerExtras.onOpenReference,
-                        draft = composer.text,
-                        onDraftChange = { composer.text = it },
-                        cursor = composer.selection,
-                        onCursorChange = {
-                            composer.selection = it
-                            composerExtras.onCursorChange?.invoke(it)
-                        },
-                        attachments = attachments,
-                        onRemoveAttachment = { index -> attachments.removeAt(index) },
-                        onRetryAttachment = composerExtras.onRetryAttachment,
-                        // The permission preset is changed through `/permission`, a command the host
-                        // resolves like any other agent operation — refused for a child session. No
-                        // chip rather than a chip whose only outcome is an error.
-                        permissions = permissions.takeIf { currentSubagent == null },
-                        pendingPermission = pendingPermission,
-                        onPermissionPick = { value -> actions.setPermission(value) },
-                        contextBreakdown = contextBreakdown,
-                        contextPressure = contextPressure,
-                        // Stop on a child is the subagent interrupt, which only exists for a
-                        // continuable one; offering the button on a one-shot child promised a route
-                        // the host does not have.
-                        running = conversation?.running == true && (currentSubagent?.continuable != false),
-                        // Only an ordinary session and a continuable child can be prompted; every
-                        // other child refuses, and the notice above the composer says so.
-                        enabled = currentSessionId != null && (currentSubagent?.continuable != false),
-                        // A send in flight holds the buttons but not the text field, so the keyboard
-                        // stays up between messages.
-                        submitting = composer.submitting,
-                        preparing = composer.preparing,
-                        onOpenSheet = composerExtras.onOpenSheet,
-                        // A lambda, not a function reference. The composer holds this through rememberUpdatedState,
-                        // which keeps what it has when the new value is equal to it, and a reference to a
-                        // local function equals every other reference to that function whatever it
-                        // captured. Each session's `::send` compared equal to the first and was dropped, so
-                        // the button went on sending with the attachment list of whichever session was
-                        // open when this screen first composed. A lambda is rebuilt when what it captures
-                        // changes and compares by identity, so the composer always holds the current one.
-                        onSend = { text -> actions.send(text) },
-                        onSendWith = { text, delivery -> actions.send(text, delivery) },
-                        onStop = { actions.stop() },
-                        focusTick = actions.focusTick,
-                        onPasteFiles = composerExtras.onPasteFiles,
-                        onAttachFile = composerExtras.onAttachFile,
-                        dictation = composerExtras.dictation,
-                    )
+                    // Unified frosted floating composer dock (HTML: micro stats bar sits cleanly above the input).
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.sidebar.copy(alpha = if (DsTheme.isDark) 0.94f else 0.96f))
+                            .drawBehind {
+                                drawLine(colors.borderL1, Offset(0f, 0.5f), Offset(size.width, 0.5f), strokeWidth = 1.dp.toPx())
+                            }
+                            .prtsTopSpecularBeam(colors.accent)
+                            .padding(top = 2.dp, bottom = 2.dp),
+                    ) {
+                        if (!composerLifted) {
+                            StatsFooter(
+                                stats = sessionStats, usage = tokenUsage,
+                                quotaText = footerQuotaText,
+                            )
+                        }
 
-                    // The footer belongs under the card it describes and stays there while the card
-                    // is in flow. Lifted, the drawer covers the space it would take, and a line of
-                    // numbers under a floating card reads as a mistake; it comes back with the
-                    // one-line composer.
-                    if (!composerLifted) {
-                        StatsFooter(
-                            stats = sessionStats, usage = tokenUsage,
-                            quotaText = footerQuotaText,
+                        Composer(
+                            // In flow the composer may grow to 60% of what the keyboard left, because
+                            // the conversation above it still has the rest. Lifted it covers the
+                            // conversation, so it stops at 45%: the drawer is a place to write, not a
+                            // page that hides what is being answered.
+                            modifier = Modifier.heightIn(max = if (composerLifted) composerDrawerHeight else composerMaxHeight),
+                            lifted = composerLifted,
+                            onLineCountChange = {
+                                composerLines = it
+                                onComposerLines(it)
+                            },
+                            references = composer.references,
+                            onAddReference = composerExtras.onAddReference,
+                            onOpenReference = composerExtras.onOpenReference,
+                            draft = composer.text,
+                            onDraftChange = { composer.text = it },
+                            cursor = composer.selection,
+                            onCursorChange = {
+                                composer.selection = it
+                                composerExtras.onCursorChange?.invoke(it)
+                            },
+                            attachments = attachments,
+                            onRemoveAttachment = { index -> attachments.removeAt(index) },
+                            onRetryAttachment = composerExtras.onRetryAttachment,
+                            permissions = permissions.takeIf { currentSubagent == null },
+                            pendingPermission = pendingPermission,
+                            onPermissionPick = { value -> actions.setPermission(value) },
+                            contextBreakdown = contextBreakdown,
+                            contextPressure = contextPressure,
+                            running = conversation?.running == true && (currentSubagent?.continuable != false),
+                            enabled = currentSessionId != null && (currentSubagent?.continuable != false),
+                            submitting = composer.submitting,
+                            preparing = composer.preparing,
+                            onOpenSheet = composerExtras.onOpenSheet,
+                            onSend = { text -> actions.send(text) },
+                            onSendWith = { text, delivery -> actions.send(text, delivery) },
+                            onStop = { actions.stop() },
+                            focusTick = actions.focusTick,
+                            onPasteFiles = composerExtras.onPasteFiles,
+                            onAttachFile = composerExtras.onAttachFile,
+                            dictation = composerExtras.dictation,
                         )
                     }
                 }

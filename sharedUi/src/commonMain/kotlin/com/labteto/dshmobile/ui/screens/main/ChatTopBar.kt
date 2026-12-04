@@ -213,17 +213,17 @@ fun ChatTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .padding(start = DsSpacing.tiny, end = DsSpacing.small),
+                .heightIn(min = 44.dp)
+                .padding(start = DsSpacing.tiny, end = DsSpacing.tiny),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DsSpacing.tiny),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             when (listControl) {
                 ListControl.OpenDrawer -> {
                     val openDesc = stringResource(Res.string.chatlist_open)
                     Box(
                         modifier = Modifier
-                            .size(DsSizes.touchTarget)
+                            .size(40.dp)
                             .clip(DsShapes.chip)
                             .clickable(role = Role.Button, onClickLabel = openDesc) {
                                 haptics.tap()
@@ -232,7 +232,7 @@ fun ChatTopBar(
                             .semantics { contentDescription = openDesc },
                         contentAlignment = Alignment.Center,
                     ) {
-                        SidebarPanelIcon(tint = colors.labelSecondary, modifier = Modifier.size(19.dp))
+                        SidebarPanelIcon(tint = colors.labelSecondary, modifier = Modifier.size(18.dp))
                     }
                 }
                 ListControl.Collapse, ListControl.Expand -> DsIconButton(
@@ -242,12 +242,10 @@ fun ChatTopBar(
                     ),
                     onClick = onOpenDrawer,
                     tint = colors.labelSecondary,
-                    iconSize = 20.dp,
+                    iconSize = 18.dp,
                 )
                 ListControl.None -> Spacer(Modifier.width(DsSpacing.small))
             }
-            // The only elastic item in the row: it takes what the icons leave and wraps or ellipsizes
-            // its own text, so the right-hand icons are never pushed off the edge.
             TitleBlock(
                 title = title,
                 models = models,
@@ -259,68 +257,86 @@ fun ChatTopBar(
             if (onOpenHosts != null) {
                 Row(
                     modifier = Modifier
-                        .height(28.dp)
+                        .height(30.dp)
                         .clip(DsShapes.chip)
-                        .background(colors.bgLayer2)
-                        .border(1.dp, colors.borderL2, DsShapes.chip)
-                        .prtsTopCatchlight(isDark)
-                        .prtsCornerTriangle(colors.accent, size = 4.dp)
                         .clickable(role = Role.Button, onClickLabel = "远程主机") {
                             haptics.tap()
                             onOpenHosts()
                         }
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     StateDot(StateDotState.Done, size = 5.dp)
                     Text(
                         text = "主机",
                         style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
-                        color = colors.labelPrimary,
+                        color = colors.labelSecondary,
                         maxLines = 1,
                     )
                 }
             }
             if (historyEnabled) {
-                DsIconButton(
-                    icon = FeatherIcons.List,
-                    contentDescription = stringResource(Res.string.chat_history_title),
-                    onClick = onOpenHistory,
-                    tint = colors.labelSecondary,
-                    iconSize = 18.dp,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(DsShapes.chip)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(Res.string.chat_history_title),
+                        ) {
+                            haptics.tap()
+                            onOpenHistory()
+                        }
+                        .semantics { contentDescription = "" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        FeatherIcons.List,
+                        contentDescription = stringResource(Res.string.chat_history_title),
+                        tint = colors.labelSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
             if (!detailsOpen && onOpenDetails != null) {
-                DsIconButton(
-                    icon = FeatherIcons.Info,
-                    contentDescription = stringResource(Res.string.chat_details_title),
-                    onClick = onOpenDetails,
-                    tint = colors.labelTertiary,
-                    iconSize = 18.dp,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(DsShapes.chip)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(Res.string.chat_details_title),
+                        ) {
+                            haptics.tap()
+                            onOpenDetails()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        FeatherIcons.Info,
+                        contentDescription = stringResource(Res.string.chat_details_title),
+                        tint = colors.labelTertiary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
 
         if (hasStatusRow(running, needsYou, agentPresetLabel, teamAvailable, subagentCount)) {
-            // The inline triggers are drawn 28dp but carry a 48dp touch target, which makes this row
-            // 48dp tall whenever one is present; the padding that spaced a bare status pill is dropped
-            // then so the row does not also pay for the margin on top of the target.
-            val hasTrigger = agentPresetLabel != null || subagentCount > 0 || teamAvailable
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        start = titleStart,
-                        end = DsSpacing.xsmall,
-                        top = if (hasTrigger) 0.dp else 2.dp,
-                        bottom = if (hasTrigger) 0.dp else 6.dp,
+                        start = 46.dp,
+                        end = DsSpacing.small,
+                        top = 0.dp,
+                        bottom = 4.dp,
                     ),
-                horizontalArrangement = Arrangement.spacedBy(DsSpacing.tiny),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                // Idle is the absence of news, so it draws nothing here; running and needs-you keep
-                // their mascot pill.
                 if (running || needsYou) {
                     RunStatusPill(running = running, needsYou = needsYou)
                 }
@@ -405,17 +421,17 @@ private fun TitleBlock(
     }
     Column(
         modifier = modifier
-            .heightIn(min = DsSizes.touchTarget)
+            .heightIn(min = 40.dp)
             .clip(DsShapes.control)
             .then(tap)
             .semantics(mergeDescendants = true) {}
-            .padding(horizontal = TITLE_INSET, vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         if (title.isNotBlank()) {
             Text(
                 title,
-                style = DsType.title17,
+                style = DsType.std14Strong,
                 color = colors.labelPrimary,
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
@@ -432,12 +448,11 @@ private fun TitleBlock(
 private fun ModelLine(models: SessionModelsValue?, switchable: Boolean, maxLines: Int) {
     val colors = DsTheme.colors
     if (models == null) {
-        // Loading, with a session on its way: a shimmer the size of the line it stands in for.
         Box(
             Modifier
-                .padding(vertical = 3.dp)
-                .width(MODEL_SKELETON_WIDTH)
-                .height(14.dp)
+                .padding(vertical = 2.dp)
+                .width(104.dp)
+                .height(11.dp)
                 .skeleton(colors.bgLayer2, colors.hover, DsShapes.pillFull),
         )
         return
@@ -445,46 +460,39 @@ private fun ModelLine(models: SessionModelsValue?, switchable: Boolean, maxLines
     val current = models.current
     val group = models.groups.firstOrNull { it.id == current.provider }
     val model = group?.models?.firstOrNull { it.id == current.model }
-    // A selection without an effort runs on the adapter's default; the line names that default
-    // rather than leaving a reasoning model looking tierless (the same rule the host's picker uses).
     val effectiveEffort = current.reasoningEffort ?: model?.reasoning?.defaultEffort
     val effort = model?.reasoning?.efforts?.firstOrNull { it.id == effectiveEffort }
     val modelLabel = model?.name ?: technicalDisplay(current.model)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DsSpacing.tiny),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (!models.routable) {
-            StateDot(StateDotState.Warning, size = 6.dp)
-        }
+        StateDot(if (!models.routable) StateDotState.Warning else StateDotState.Done, size = 5.dp)
         Text(
             modelLabel,
-            style = DsType.small13,
-            color = colors.labelSecondary,
+            style = DsType.caption11,
+            color = colors.labelTertiary,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
-            // The model name is the one elastic label in the line: the tier ("High") and the
-            // chevron keep their natural width, so the name gets every pixel left rather than
-            // splitting the row with the tier and truncating early.
             modifier = Modifier.weight(1f, fill = false),
         )
         effort?.let {
             Text(
                 it.name,
-                style = DsType.small13,
+                style = DsType.caption11,
                 color = colors.labelTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 72.dp),
+                modifier = Modifier.widthIn(max = 56.dp),
             )
         }
         if (switchable) {
             Icon(
                 DsIcons.KeyboardArrowDown,
                 contentDescription = null,
-                tint = colors.labelSecondary,
-                modifier = Modifier.size(16.dp),
+                tint = colors.labelTertiary,
+                modifier = Modifier.size(13.dp),
             )
         }
     }
@@ -544,22 +552,20 @@ private fun RunStatusPill(running: Boolean, needsYou: Boolean) {
 @Composable
 private fun MetaChip(label: String, onClick: () -> Unit) {
     val colors = DsTheme.colors
-    // Drawn 28dp, a 48dp target around it: the chip stays slim, the thumb still has somewhere to land.
     Row(
         modifier = Modifier
             .widthIn(max = CHIP_MAX_WIDTH)
-            .minimumInteractiveComponentSize()
-            .height(DsSizes.chipCompact)
-            .clip(DsShapes.pillFull)
-            .background(colors.hoverSolid)
-            .border(1.dp, colors.borderL2, DsShapes.pillFull)
+            .height(22.dp)
+            .clip(DsShapes.chip)
+            .background(colors.bgLayer2)
+            .border(1.dp, colors.borderL2, DsShapes.chip)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = DsSpacing.compact),
+            .padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DsSpacing.tiny),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(FeatherIcons.Server, contentDescription = null, tint = colors.labelTertiary, modifier = Modifier.size(13.dp))
-        Text(label, style = DsType.small13, color = colors.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(FeatherIcons.Server, contentDescription = null, tint = colors.labelTertiary, modifier = Modifier.size(11.dp))
+        Text(label, style = DsType.caption11, color = colors.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -568,31 +574,25 @@ private fun MetaChip(label: String, onClick: () -> Unit) {
 private fun SubagentTag(count: Int, onClick: () -> Unit) {
     val colors = DsTheme.colors
     val label = stringResource(Res.string.chatlist_subagents)
-    // The same 28dp-in-48dp shape as the preset chip beside it. It is tappable, so it is a pill, not a
-    // 6dp badge: the shape is what says "this opens something".
     Row(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .height(DsSizes.chipCompact)
-            .clip(DsShapes.pillFull)
-            .background(colors.accentTertiary)
+            .height(22.dp)
+            .clip(DsShapes.chip)
+            .background(colors.accent.copy(alpha = 0.12f))
+            .border(1.dp, colors.accentBorder, DsShapes.chip)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = label }
-            .padding(horizontal = DsSpacing.compact),
+            .padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(DsIcons.Groups, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
-        Text(count.toString(), style = DsType.small13Strong, color = colors.accent, maxLines = 1)
+        Icon(DsIcons.Groups, contentDescription = null, tint = colors.accent, modifier = Modifier.size(12.dp))
+        Text(count.toString(), style = DsType.caption11Strong, color = colors.accent, maxLines = 1)
     }
 }
 
 /**
- * The tab strip: three boxed tabs where the live one takes the brand fill, as in the mock.
- *
- * The workspace is a screen of its own rather than a fourth view of the conversation, so it stays a
- * separate control at the end of the row — an icon button, because three labels plus a labelled
- * button is exactly what clipped in the mock.
+ * Compact single-line view tab bar (`对话 | 轨迹 | 文件 · N` + workspace folder icon).
  */
 @Composable
 private fun ChatTabRow(
@@ -603,23 +603,18 @@ private fun ChatTabRow(
     workspaceEnabled: Boolean,
 ) {
     val colors = DsTheme.colors
-    // The row is 48dp because its folder button is; the tabs, drawn 36dp, sit centred in it with their
-    // own 48dp targets, so there is no vertical padding to add on top.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = DsSpacing.large, end = DsSpacing.tiny),
+            .height(34.dp)
+            .padding(start = 12.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // The tabs live in a box that takes whatever the folder button leaves, and scroll inside it.
-        // The button is measured first (it has no weight), so at the largest text sizes, or with a long
-        // translation, it is the tabs that scroll: the only way into the workspace never gets squeezed
-        // out of the row.
         val tabScroll = rememberScrollState()
-        Box(Modifier.weight(1f).fadeWhereMoreToScroll(tabScroll, colors.bgBase), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.weight(1f).fadeWhereMoreToScroll(tabScroll, colors.sidebar), contentAlignment = Alignment.CenterStart) {
             Row(
                 modifier = Modifier.horizontalScroll(tabScroll),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChatTabButton(
@@ -639,15 +634,25 @@ private fun ChatTabRow(
                 )
             }
         }
-        DsIconButton(
-            icon = FeatherIcons.Folder,
-            contentDescription = stringResource(Res.string.panel_workspace),
-            onClick = onOpenWorkspace,
-            tint = if (workspaceEnabled) colors.labelSecondary else colors.labelDimmed,
-            iconSize = 20.dp,
-            enabled = workspaceEnabled,
-            modifier = Modifier.padding(end = 2.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(DsShapes.chip)
+                .clickable(
+                    role = Role.Button,
+                    enabled = workspaceEnabled,
+                    onClickLabel = stringResource(Res.string.panel_workspace),
+                    onClick = onOpenWorkspace,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                FeatherIcons.Folder,
+                contentDescription = stringResource(Res.string.panel_workspace),
+                tint = if (workspaceEnabled) colors.labelSecondary else colors.labelDimmed,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -703,11 +708,10 @@ private fun ChatTabButton(label: String, selected: Boolean, onClick: () -> Unit)
     val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .height(34.dp)
-            .clip(DsShapes.control)
+            .height(28.dp)
+            .clip(DsShapes.chip)
             .background(fill)
-            .then(if (selected) Modifier.border(1.dp, colors.borderL1, DsShapes.control) else Modifier)
+            .then(if (selected) Modifier.border(1.dp, colors.borderL1, DsShapes.chip) else Modifier)
             .drawWithContent {
                 drawContent()
                 if (selected) {
@@ -727,12 +731,12 @@ private fun ChatTabButton(label: String, selected: Boolean, onClick: () -> Unit)
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             label,
-            style = DsType.tabText.copy(
+            style = DsType.caption11.copy(
                 fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
             ),
             color = content,
@@ -742,27 +746,27 @@ private fun ChatTabButton(label: String, selected: Boolean, onClick: () -> Unit)
     }
 }
 
-/** The status-row chip that opens the team sheet; the same 28dp-in-48dp pill as the subagent count. */
+/** The status-row chip that opens the team sheet. */
 @Composable
 internal fun AgentTeamTag(onClick: () -> Unit) {
     val colors = DsTheme.colors
     val description = stringResource(Res.string.team_title)
     Row(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .height(DsSizes.chipCompact)
-            .clip(DsShapes.pillFull)
-            .background(colors.accentTertiary)
+            .height(22.dp)
+            .clip(DsShapes.chip)
+            .background(colors.accent.copy(alpha = 0.12f))
+            .border(1.dp, colors.accentBorder, DsShapes.chip)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = description }
-            .padding(horizontal = DsSpacing.compact),
+            .padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(DsIcons.Diversity3, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+        Icon(DsIcons.Diversity3, contentDescription = null, tint = colors.accent, modifier = Modifier.size(12.dp))
         Text(
             stringResource(Res.string.team_chip),
-            style = DsType.small13Strong,
+            style = DsType.caption11Strong,
             color = colors.accent,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

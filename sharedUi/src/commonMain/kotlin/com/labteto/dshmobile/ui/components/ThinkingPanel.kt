@@ -50,38 +50,41 @@ fun ThinkingPanel(
             .fillMaxWidth()
             .clip(DsShapes.block)
             .background(colors.bgLayer1)
-            .border(1.dp, if (streaming) colors.accentBorder else colors.borderL2, DsShapes.block)
-            .prtsTopCatchlight(isDark)
-            .prtsCornerTriangle(if (streaming) colors.accent else colors.borderL3, size = 5.dp),
+            .border(1.dp, if (streaming) colors.accentBorder else colors.borderL1, DsShapes.block),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 38.dp)
+                .heightIn(min = 32.dp)
                 .clickable(role = Role.Button) {
                     haptics.tap()
                     onToggle()
                 }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
                 FeatherIcons.ChevronRight,
                 null,
                 Modifier
-                    .size(13.dp)
+                    .size(12.dp)
                     .graphicsLayer { rotationZ = if (expanded) 90f else 0f },
-                tint = colors.labelTertiary,
+                tint = if (streaming) colors.accent else colors.labelTertiary,
             )
             if (streaming) {
-                StateDot(StateDotState.Running, size = 6.dp)
+                StateDot(StateDotState.Running, size = 5.dp)
             } else {
-                PrtsInvertedTag("THINK")
+                Icon(
+                    FeatherIcons.Cpu,
+                    null,
+                    Modifier.size(13.dp),
+                    tint = colors.labelTertiary,
+                )
             }
             Text(
                 stringResource(if (streaming) Res.string.chat_thinking else Res.string.chat_thought_process),
-                style = DsType.small13,
+                style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
                 color = colors.labelSecondary,
                 maxLines = if (preview == null) Int.MAX_VALUE else 1,
                 modifier = if (preview == null) Modifier.weight(1f) else Modifier,

@@ -95,23 +95,26 @@ internal fun StartTaskBar(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        // 45°-chamfered primary QR Scan CTA
+        // 45°-chamfered primary QR Scan CTA (HTML .g-cta: translucent cyan glass in Dark, vivid orange in Light)
         if (onQrScan != null) {
+            val ctaFill = if (isDark) colors.accent.copy(alpha = 0.20f) else colors.accent
+            val ctaInk = if (isDark) colors.accentHover else colors.onAccent
             Row(
                 modifier = Modifier
                     .height(barHeight)
                     .clip(DsShapes.ctaChamfer)
-                    .background(colors.accent)
+                    .background(ctaFill)
+                    .then(if (isDark) Modifier.border(1.dp, colors.accentBorder, DsShapes.ctaChamfer) else Modifier)
                     .clickable(role = Role.Button, onClick = onQrScan)
                     .padding(horizontal = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                QrScanIcon(tint = colors.onAccent, modifier = Modifier.size(15.dp))
+                QrScanIcon(tint = ctaInk, modifier = Modifier.size(15.dp))
                 Text(
                     text = "扫码",
                     style = DsType.caption11.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.onAccent,
+                    color = ctaInk,
                     maxLines = 1,
                 )
             }
