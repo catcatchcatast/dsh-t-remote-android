@@ -543,6 +543,16 @@ class SessionStore(
         }
     }
 
+    private data class PeerReopenPlan(
+        val sessionId: String,
+        val open: Long,
+        val hostId: String,
+        val isRootSession: Boolean,
+        val needsFollow: Boolean,
+        val needsModels: Boolean,
+        val needsHostCatalog: Boolean,
+    )
+
     fun onPeerBecameOnline(hostId: String) {
         if (hostId.isBlank() || connection.state.value.phase != ConnectionPhase.CONNECTED) return
         synchronized(lock) { pendingOnlinePeers.add(hostId) }
@@ -563,15 +573,47 @@ class SessionStore(
             val reopen = synchronized(lock) {
                 val sid = currentId
                 val open = openCount
-                val needsReopen = sid != null &&
-                    com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(sid) in batch &&
-                    (followJob == null || followJob?.isActive != true)
-                if (needsReopen) sid!! to open else null
+                val openHostId = sid?.let { com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(it) }
+                if (sid != null && openHostId != null && openHostId in batch) {
+                    val needsFollow = followJob == null || followJob?.isActive != true || !followSnapshotLoaded
+                    val needsModels = _models.value == null
+                    val cached = hostCatalogCache[openHostId]
+                    val needsHostCatalog = cached == null || cached.agentPresets == null || cached.permissionCatalog == null
+                    if (needsFollow || needsModels || needsHostCatalog) {
+                        PeerReopenPlan(
+                            sessionId = sid,
+                            open = open,
+                            hostId = openHostId,
+                            isRootSession = openSubagent == null,
+                            needsFollow = needsFollow,
+                            needsModels = needsModels,
+                            needsHostCatalog = needsHostCatalog,
+                        )
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
             }
             if (reopen != null) {
-                clearConnectionError()
-                startFollow(reopen.first, reopen.second)
-                startJobs(reopen.first, reopen.second)
+                if (reopen.needsFollow) {
+                    clearConnectionError()
+                    startFollow(reopen.sessionId, reopen.open)
+                    startJobs(reopen.sessionId, reopen.open)
+                }
+                coroutineScope {
+                    if (reopen.needsModels || reopen.needsFollow) launch { loadModels(reopen.sessionId) }
+                    if (reopen.needsFollow && reopen.isRootSession) launch { loadSkills(reopen.sessionId) }
+                    if (reopen.needsFollow) {
+                        launch { refreshSubagents() }
+                        launch { refreshCommands() }
+                    }
+                    if (reopen.needsHostCatalog) {
+                        launch { refreshAgentPresets(reopen.hostId) }
+                        launch { refreshPermissionCatalog(reopen.hostId) }
+                    }
+                }
             }
         }
     }
@@ -984,6 +1026,17 @@ class SessionStore(
      * gap — so a page requested before the snapshot arrives has nothing to send and is skipped.
      */
     private var followCursor: Int? = null
+
+    /**
+     * True once at least one [SessionFollowFrame.Snapshot] has landed for [currentId].
+     *
+     * Guards [rebuildCurrentLocked] against control-stream frames (`session/control` baseline,
+     * projection, queue) arriving before the opening follow snapshot: publishing with an empty
+     * [currentEvents] buffer would replace the loading skeleton (or a reconnecting session's last
+     * painted messages) with the empty-session welcome hero even though projections already carry
+     * dozens of turns.
+     */
+    private var followSnapshotLoaded: Boolean = false
 
     /**
      * The reply being written in the open session, as the follow stream's assistant frames show
@@ -1945,6 +1998,7 @@ class SessionStore(
 
     private fun rebuildCurrentLocked() {
         val sid = currentId ?: return
+        if (!followSnapshotLoaded) return
         val events = currentEvents.toList()
         val snapshot = EventFold(sid).fold(events, liveAssistant.transientEnvelopes())
         val blank = if (events.isEmpty()) currentBlank else snapshot.blank
@@ -2234,16 +2288,17 @@ class SessionStore(
             if (nextHostId != null) _activeHostId.value = nextHostId
             val hostSwitched = nextHostId != null && nextHostId != prevHostId
             val cachedForHost = nextHostId?.let { hostCatalogCache[it] }
-            currentEvents.clear()
-            currentHasMore = false
             currentBlank = sessionRows[sessionId]?.blank ?: true
-            currentProjections.clear()
-            currentQueue = emptyList()
-            liveAssistant.clear()
             // Opened again, even the same session: the follow snapshot replaces every projection,
             // so a switch started against the old ones has nothing left to be confirmed by.
             permissionSwitch.reset()
             if (!same) {
+                followSnapshotLoaded = false
+                currentEvents.clear()
+                currentHasMore = false
+                currentProjections.clear()
+                currentQueue = emptyList()
+                liveAssistant.clear()
                 _currentConversation.value = null
                 _jobs.value = emptyList()
                 _skills.value = emptyList()
@@ -2252,6 +2307,11 @@ class SessionStore(
                 _subagentConversation.value = null
                 _subagentMode.value = null
                 _commands.value = emptyList()
+            } else {
+                // Re-opening the same session (e.g. reconnect baseline): keep the last painted
+                // events intact until `applyFollowSnapshot` replaces them atomically so control
+                // frames arriving first never blank the transcript into the empty welcome hero.
+                liveAssistant.clear()
             }
             if (hostSwitched && cachedForHost != null) {
                 cachedForHost.agentPresets?.let { _agentPresets.value = it }
@@ -2432,6 +2492,7 @@ class SessionStore(
         val overDelivered = envelopes.size > page.size
         synchronized(lock) {
             if (currentId != sessionId) return@synchronized
+            followSnapshotLoaded = true
             followCursor = frame.cursor
             currentEvents.clear()
             currentEvents.addAll(page)
