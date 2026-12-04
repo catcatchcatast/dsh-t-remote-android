@@ -495,6 +495,7 @@ fun ChatTranscript(
                         is TranscriptRow.Tools -> ToolsRowContent(row, context)
                         is TranscriptRow.Context -> ContextGroupRow(row.nodes, context)
                         is TranscriptRow.Process -> ProcessRow(row, context)
+                        is TranscriptRow.A2ui -> A2uiRowContent(row)
                     }
                 }
             }
@@ -559,8 +560,8 @@ fun transcriptRows(nodes: List<ChatNode>, running: Boolean, policy: WorkStepPoli
         turnStarts,
         running,
     )
-    return (if (policy.foldCompletedTurns) foldProcessRows(grouped, turnStarts, running) else grouped)
-        .asReversed()
+    val folded = if (policy.foldCompletedTurns) foldProcessRows(grouped, turnStarts, running) else grouped
+    return attachA2uiRows(folded, nodes, turnStarts).asReversed()
 }
 
 /** How far from the tail a jump snaps before animating the rest of the way. */
@@ -568,6 +569,7 @@ private const val JUMP_SNAP_ROWS = 6
 
 /** The lazy key of a transcript row; see the keying note in [ChatTranscript]. */
 private fun transcriptRowKey(row: TranscriptRow): Any {
+    if (row is TranscriptRow.A2ui) return "a2ui-${row.payload.key}"
     val node = (row as? TranscriptRow.Message)?.node
     return if (node is AssistantMessageNode && node.streaming) STREAMING_ROW_KEY else row.seq
 }

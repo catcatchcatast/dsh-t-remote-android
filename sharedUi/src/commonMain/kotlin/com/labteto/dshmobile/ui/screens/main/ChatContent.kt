@@ -318,6 +318,14 @@ fun ChatContent(
                             .padding(horizontal = 12.dp + gutter),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        val liveAsk = remember(conv.nodes, conv.running) { pendingA2uiAsk(conv.nodes, conv.running) }
+                        val dockSurface = remember(conv.nodes) { latestA2uiDock(conv.nodes) }
+                        AnimatedPresence(liveAsk) { askPayload ->
+                            A2uiRowContent(TranscriptRow.A2ui(askPayload, autoExpand = true))
+                        }
+                        AnimatedPresence(if (liveAsk == null) dockSurface else null) { dockPayload ->
+                            A2uiRowContent(TranscriptRow.A2ui(dockPayload, autoExpand = false))
+                        }
                         // Each dock slides in and out on its own, so one arriving mid-turn eases the
                         // transcript up rather than shoving it by a whole row in a single frame.
                         AnimatedPresence(parseTodos(conv.projections["todos"])?.takeIf { it.isNotEmpty() }) { TodoDock(it) }

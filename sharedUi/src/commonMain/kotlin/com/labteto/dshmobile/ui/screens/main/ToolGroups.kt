@@ -63,6 +63,11 @@ sealed interface TranscriptRow {
     data class Process(val rows: List<TranscriptRow>, val steps: Int) : TranscriptRow {
         override val seq get() = rows.first().seq
     }
+
+    /** A promoted `dsh-genui-a2ui` surface card rendered inline or at the tail of its turn. */
+    data class A2ui(val payload: A2uiSurfacePayload, val autoExpand: Boolean = false) : TranscriptRow {
+        override val seq get() = payload.seq
+    }
 }
 
 /** Group only adjacent renderable calls; a visible message/disclosure is a boundary. */
@@ -431,6 +436,7 @@ internal fun ProcessRow(row: TranscriptRow.Process, context: ChatNodeContext) {
                                     is TranscriptRow.Tools -> ToolsRowContent(step, context)
                                     is TranscriptRow.Context -> ContextGroupRow(nodes = step.nodes, context = context)
                                     is TranscriptRow.Process -> Unit
+                                    is TranscriptRow.A2ui -> A2uiRowContent(step)
                                 }
                             }
                         }

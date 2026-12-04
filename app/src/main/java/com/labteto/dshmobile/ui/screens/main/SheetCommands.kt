@@ -289,6 +289,30 @@ internal fun CommandSheet(
                         color = if (canAttach && fileAttachEnabled) colors.labelPrimary else colors.labelDimmed,
                     )
                 }
+                val hasA2ui = remember(commands) { commands.any { it.name == "a2ui" } }
+                if (hasA2ui) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(DsShapes.control)
+                            .background(colors.accent.copy(alpha = 0.12f))
+                            .border(1.dp, colors.accent.copy(alpha = 0.40f), DsShapes.control)
+                            .clickable(role = Role.Button) {
+                                haptics.tap()
+                                onDismiss()
+                                onRunCommand("/a2ui")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "A2UI",
+                            style = DsType.small13Strong,
+                            color = colors.accent,
+                        )
+                    }
+                }
                 Spacer(Modifier.weight(1f))
                 // Steering splices into a turn that is already running. With an idle agent it still
                 // selects: the caption below says there is nothing to steer yet, and a send in that

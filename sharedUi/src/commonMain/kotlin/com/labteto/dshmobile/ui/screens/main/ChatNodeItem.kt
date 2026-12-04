@@ -379,11 +379,46 @@ private fun UserMessageBubble(node: UserMessageNode, text: String, context: Chat
     var menuOpen by remember(node.seq) { mutableStateOf(false) }
     var selecting by remember(node.seq) { mutableStateOf(false) }
     val copy = com.labteto.dshmobile.ui.components.rememberCopier()
-    UserBubble(
-        text = text,
-        onHold = { menuOpen = true },
-        holdLabel = stringResource(Res.string.hold_message_actions),
-    )
+    val a2uiActionLabel = remember(text) { parseA2uiActionLabel(text) }
+    if (a2uiActionLabel != null) {
+        val colors = DsTheme.colors
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(DsShapes.chip)
+                    .background(colors.accent.copy(alpha = 0.12f))
+                    .border(1.dp, colors.accent.copy(alpha = 0.35f), DsShapes.chip)
+                    .clickableWithHold(
+                        holdLabel = stringResource(Res.string.hold_message_actions),
+                        onHold = { menuOpen = true },
+                        onClick = { selecting = true },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                com.labteto.dshmobile.ui.components.PrtsInvertedTag("A2UI")
+                Text(
+                    text = "已提交交互：$a2uiActionLabel",
+                    style = DsType.small13,
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    } else {
+        UserBubble(
+            text = text,
+            onHold = { menuOpen = true },
+            holdLabel = stringResource(Res.string.hold_message_actions),
+        )
+    }
     if (menuOpen) {
         val actions = buildList {
             add(HoldAction(stringResource(Res.string.common_copy), DsIcons.ContentCopy) { copy(text) })

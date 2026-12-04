@@ -53,6 +53,7 @@ class AutoTranslationTranscriptTest {
             is TranscriptRow.Tools -> row.calls
             is TranscriptRow.Context -> row.nodes
             is TranscriptRow.Process -> flatten(row.rows)
+            is TranscriptRow.A2ui -> emptyList()
         }
     }
 

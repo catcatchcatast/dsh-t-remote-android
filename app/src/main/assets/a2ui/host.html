@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3, user-scalable=yes" />
+  <style>
+    :root {
+      --dsw-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --dsw-font-family-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --font-family: var(--dsw-font-family);
+      --default-font-family: var(--dsw-font-family);
+      --font-family-mono: var(--dsw-font-family-mono);
+      --dsh-content-font-size: 12.5px;
+      --a2ui-font-scale: 0.88;
+      --dsw-radius-sm: 2px;
+      --dsw-radius-md: 3px;
+      --dsw-radius-lg: 4px;
+      --dsw-radius-xl: 4px;
+      --dsw-alias-bg-base: #f4f1ea;
+      --dsw-alias-bg-layer-1: #fbf9f4;
+      --dsw-alias-bg-layer-2: #efeae0;
+      --dsw-alias-bg-layer-3: #e5dfd2;
+      --dsw-alias-bg-mask-1: rgba(20, 18, 16, 0.42);
+      --dsw-alias-border-l1: rgba(26, 28, 32, 0.10);
+      --dsw-alias-border-l2: rgba(26, 28, 32, 0.16);
+      --dsw-alias-border-l3: rgba(26, 28, 32, 0.24);
+      --dsw-alias-brand-primary: #d95d24;
+      --dsw-alias-button-primary-fill: #d95d24;
+      --dsw-alias-interactive-bg-hover: rgba(26, 28, 32, 0.06);
+      --dsw-alias-label-primary: #1a1c20;
+      --dsw-alias-label-primary-inverted: #ffffff;
+      --dsw-alias-label-secondary: #4c515c;
+      --dsw-alias-label-tertiary: #767c87;
+      --dsw-alias-link: #c74d16;
+      --dsw-alias-state-business-primary: #d95d24;
+      --dsw-alias-state-success-primary: #2e8a66;
+      --dsw-alias-state-warn-primary: #c47d17;
+      --dsw-alias-state-warn-label: #9c610d;
+      --dsw-alias-state-error-primary: #c93b3b;
+      --dsw-alias-label-error: #c93b3b;
+      --dsw-alias-switch-thumb: #ffffff;
+      --dsw-elevation-panel: 0 4px 16px rgba(0, 0, 0, 0.10);
+      --dsw-elevation-soft: 0 1px 4px rgba(0, 0, 0, 0.06);
+      --dsw-focus-ring-color: rgba(217, 93, 36, 0.45);
+      --dsw-specific-menu: #fbf9f4;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      background: transparent;
+      color: var(--dsw-alias-label-primary);
+      font-family: var(--dsw-font-family);
+      font-size: var(--dsh-content-font-size);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+      overflow-x: hidden;
+    }
+
+    body.mode-inline {
+      overflow-y: hidden;
+      padding: 10px 10px 12px;
+    }
+
+    body.mode-fullscreen {
+      min-height: 100vh;
+      padding: 12px;
+      background: var(--dsw-alias-bg-base);
+      overflow-y: auto;
+    }
+
+    #root {
+      width: 100%;
+      min-width: 0;
+    }
+
+    /* Mobile narrow-screen polish: ensure wide tables / code / diagrams scroll horizontally smoothly */
+    #root table {
+      max-width: none;
+    }
+    #root [role="table"],
+    #root .a2ui-table-scroll,
+    #root pre {
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .a2ui-host-error {
+      padding: 10px 12px;
+      font-size: 12px;
+      color: var(--dsw-alias-label-error);
+      background: var(--dsw-alias-bg-layer-2);
+      border: 1px solid var(--dsw-alias-border-l2);
+      border-radius: 2px;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body class="mode-inline">
+  <div id="root"></div>
+
+  <script>
+    (function () {
+      // Polyfill replaceChildren for older Android WebViews
+      for (const proto of [Element.prototype, DocumentFragment.prototype]) {
+        if (!proto.replaceChildren) {
+          proto.replaceChildren = function (...children) {
+            while (this.firstChild) this.removeChild(this.firstChild);
+            for (const c of children) {
+              this.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+            }
+          };
+        }
+      }
+
+      window.__DSH_A2UI_LOCALE__ = 'zh';
+      const chunkCache = Object.create(null);
+      const chunkPromises = Object.create(null);
+      const extraModules = Object.create(null);
+
+      function makeRequire() {
+        const req = function (id) {
+          if (window.__A2UI_MODULES__ && id in window.__A2UI_MODULES__) {
+            return window.__A2UI_MODULES__[id];
+          }
+          if (id === '@deepseek-ai/dsh-client-ui-primitives') {
+            return extraModules[id] || (extraModules[id] = {});
+          }
+          if (id in extraModules) return extraModules[id];
+          throw new Error('A2UI host: unknown module ' + id);
+        };
+        req.async = function (spec) {
+          const file = String(spec || '').replace(/^\.\//, '');
+          if (file in chunkCache) return Promise.resolve(chunkCache[file]);
+          if (file in chunkPromises) return chunkPromises[file];
+          chunkPromises[file] = new Promise(function (resolve, reject) {
+            const s = document.createElement('script');
+            s.src = './' + file;
+            s.async = true;
+            s.onload = function () {
+              if (file in chunkCache) {
+                resolve(chunkCache[file]);
+              } else {
+                delete chunkPromises[file];
+                reject(new Error('Chunk did not register: ' + file));
+              }
+            };
+            s.onerror = function () {
+              delete chunkPromises[file];
+              reject(new Error('Failed to load chunk: ' + file));
+            };
+            document.head.appendChild(s);
+          });
+          return chunkPromises[file];
+        };
+        return req;
+      }
+
+      window.__ModuleLoader__ = {
+        load: function (reg) {
+          const exp = reg.factory(makeRequire());
+          if (reg.chunk) chunkCache[reg.chunk] = exp;
+          else extraModules[reg.id] = exp;
+          return exp;
+        },
+      };
+
+      window.__A2UI_GET_RUNTIME__ = function () {
+        return chunkCache['client.runtime.js'] || null;
+      };
+    })();
+  </script>
+  <script src="./react-vendor.js"></script>
+  <script src="./client.runtime.js"></script>
+  <script>
+    (function () {
+      const React = window.__A2UI_MODULES__['react'];
+      const ReactDOMClient = window.__A2UI_MODULES__['react-dom/client'];
+      const runtime = window.__A2UI_GET_RUNTIME__();
+
+      if (runtime && typeof runtime.ensureA2uiRuntimeStyles === 'function') {
+        runtime.ensureA2uiRuntimeStyles();
+      }
+
+      const rootEl = document.getElementById('root');
+      const reactRoot = ReactDOMClient.createRoot(rootEl);
+
+      let lastReportedHeight = 0;
+      let resizeRaf = 0;
+
+      function reportHeightNow() {
+        resizeRaf = 0;
+        if (document.body.classList.contains('mode-fullscreen')) return;
+        const rect = rootEl.getBoundingClientRect();
+        const padY = 22;
+        const h = Math.ceil(Math.max(rootEl.scrollHeight + padY, rect.height + padY));
+        if (h > 0 && h !== lastReportedHeight) {
+          lastReportedHeight = h;
+          if (window.A2uiHost && typeof window.A2uiHost.onResize === 'function') {
+            window.A2uiHost.onResize(h);
+          }
+        }
+      }
+
+      function scheduleResizeReport() {
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(reportHeightNow);
+      }
+
+      if (typeof ResizeObserver === 'function') {
+        const ro = new ResizeObserver(scheduleResizeReport);
+        ro.observe(rootEl);
+      }
+      if (typeof MutationObserver === 'function') {
+        const mo = new MutationObserver(scheduleResizeReport);
+        mo.observe(rootEl, { childList: true, subtree: true, attributes: true });
+      }
+      window.addEventListener('resize', scheduleResizeReport);
+
+      class ErrorBoundary extends React.Component {
+        constructor(props) {
+          super(props);
+          this.state = { error: null };
+        }
+        static getDerivedStateFromError(error) {
+          return { error: error };
+        }
+        componentDidUpdate(prevProps) {
+          if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+            this.setState({ error: null });
+          }
+        }
+        render() {
+          if (this.state.error) {
+            return React.createElement(
+              'div',
+              { className: 'a2ui-host-error' },
+              'A2UI 渲染异常：' + (this.state.error.message || String(this.state.error))
+            );
+          }
+          return this.props.children;
+        }
+      }
+
+      window.setA2uiMode = function (fullscreen) {
+        document.body.classList.toggle('mode-fullscreen', !!fullscreen);
+        document.body.classList.toggle('mode-inline', !fullscreen);
+        lastReportedHeight = 0;
+        scheduleResizeReport();
+      };
+
+      window.setA2uiTheme = function (dark, tokens, locale) {
+        if (locale) {
+          window.__DSH_A2UI_LOCALE__ = locale;
+          document.documentElement.lang = locale;
+        }
+        if (dark) {
+          document.body.setAttribute('data-ds-dark-theme', 'true');
+          document.documentElement.style.colorScheme = 'dark';
+        } else {
+          document.body.removeAttribute('data-ds-dark-theme');
+          document.documentElement.style.colorScheme = 'light';
+        }
+        if (tokens && typeof tokens === 'object') {
+          const style = document.documentElement.style;
+          for (const key in tokens) {
+            if (Object.prototype.hasOwnProperty.call(tokens, key) && tokens[key]) {
+              style.setProperty(key, String(tokens[key]));
+            }
+          }
+        }
+        scheduleResizeReport();
+      };
+
+      window.renderA2ui = function (payload) {
+        if (!runtime || !runtime.SurfaceGroupView) {
+          rootEl.innerHTML = '<div class="a2ui-host-error">A2UI runtime unavailable</div>';
+          return;
+        }
+        let messages = Array.isArray(payload.messages) ? payload.messages : [];
+        let surfaceIds = Array.isArray(payload.surfaceIds) && payload.surfaceIds.length > 0
+          ? new Set(payload.surfaceIds)
+          : undefined;
+        if (messages.length === 0 && typeof payload.expressUi === 'string' && payload.expressUi.trim() && runtime.StreamingExpressSession) {
+          try {
+            const sess = new runtime.StreamingExpressSession();
+            if (typeof sess.update === 'function') {
+              const snap = sess.update(payload.expressUi, true);
+              if (snap && Array.isArray(snap.messages)) messages = snap.messages;
+              if (snap && Array.isArray(snap.surfaceIds) && snap.surfaceIds.length > 0) surfaceIds = new Set(snap.surfaceIds);
+            } else if (sess.stream && typeof sess.stream.feed === 'function') {
+              const collected = [];
+              for (const ev of sess.stream.feed(payload.expressUi)) {
+                if (ev && ev.type === 'a2ui' && Array.isArray(ev.a2ui)) collected.push(...ev.a2ui);
+              }
+              if (typeof sess.stream.close === 'function') {
+                for (const ev of sess.stream.close()) {
+                  if (ev && ev.type === 'a2ui' && Array.isArray(ev.a2ui)) collected.push(...ev.a2ui);
+                }
+              }
+              messages = collected;
+            }
+          } catch (e) {
+            console.warn('[a2ui-host] express compile failed:', e);
+          }
+        }
+        const readOnly = !!payload.readOnly;
+        const isFullscreen = document.body.classList.contains('mode-fullscreen');
+        const variant = isFullscreen ? 'card' : 'bare';
+        const resetKey = String(payload.key || '') + ':' + messages.length;
+
+        const onAction = function (promptText, actionEvent, dataModels) {
+          try {
+            if (window.A2uiHost && typeof window.A2uiHost.onAction === 'function') {
+              window.A2uiHost.onAction(JSON.stringify({
+                promptText: typeof promptText === 'string' ? promptText : '',
+                actionEvent: actionEvent || null,
+                dataModels: dataModels || null,
+              }));
+              return Promise.resolve(true);
+            }
+          } catch (e) {
+            console.warn('[a2ui-host] onAction failed:', e);
+          }
+          return Promise.resolve(false);
+        };
+
+        const openWorkspaceFile = function (path, line) {
+          try {
+            if (window.A2uiHost && typeof window.A2uiHost.onOpenFile === 'function') {
+              window.A2uiHost.onOpenFile(String(path || ''), Number.isFinite(line) ? Math.trunc(line) : -1);
+            }
+          } catch (e) {
+            console.warn('[a2ui-host] onOpenFile failed:', e);
+          }
+        };
+
+        reactRoot.render(
+          React.createElement(
+            ErrorBoundary,
+            { resetKey: resetKey },
+            React.createElement(runtime.SurfaceGroupView, {
+              messages: messages,
+              visibleSurfaceIds: surfaceIds,
+              title: null,
+              sessionId: payload.sessionId || 'mobile',
+              streaming: !!payload.streaming,
+              readOnly: readOnly,
+              readOnlyLabel: payload.readOnlyLabel || undefined,
+              variant: variant,
+              onAction: readOnly ? undefined : onAction,
+              openWorkspaceFile: openWorkspaceFile,
+            })
+          )
+        );
+        // Report height across initial layout + async chart/mermaid paint ticks
+        scheduleResizeReport();
+        setTimeout(scheduleResizeReport, 120);
+        setTimeout(scheduleResizeReport, 400);
+      };
+
+      if (window.A2uiHost && typeof window.A2uiHost.onReady === 'function') {
+        window.A2uiHost.onReady();
+      }
+    })();
+  </script>
+</body>
+</html>

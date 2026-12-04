@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -497,6 +498,38 @@ fun ChatScreen(
         },
     )
 
+    var a2uiFullscreen by remember(composer.key) { mutableStateOf<A2uiSurfacePayload?>(null) }
+    val handleA2uiAction: (A2uiActionRequest) -> Unit = { request ->
+        if (request.payload.isAsk) {
+            actions.send(buildA2uiAskAnswerCommand(request))
+        } else if (request.promptText.isNotBlank()) {
+            actions.send(request.promptText)
+        }
+    }
+    val openA2uiFile: (String, Int?) -> Unit = { path, _ ->
+        val panel = store.panels.get(composer.key)
+        panel.open(path)
+        panelKey = composer.key
+    }
+    val a2uiRenderer: A2uiSurfaceRenderer = { payload, autoExpand, onAction, onOpenFile, mod ->
+        A2uiWebViewCard(
+            payload = payload,
+            autoExpand = autoExpand,
+            sessionId = currentSessionId,
+            onAction = onAction,
+            onOpenFile = { path, line ->
+                openA2uiFile(path, line)
+                onOpenFile(path, line)
+            },
+            onExpandFullscreen = { a2uiFullscreen = it },
+            modifier = mod,
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalA2uiRenderer provides a2uiRenderer,
+        LocalA2uiActionHandler provides handleA2uiAction,
+    ) {
     ChatContent(
         composer = composer,
         actions = actions,
@@ -717,8 +750,23 @@ fun ChatScreen(
                 null
             },
         ),
-        overlay = { DropHighlight(visible = dropActive) },
+        overlay = {
+            DropHighlight(visible = dropActive)
+            a2uiFullscreen?.let { fullPayload ->
+                A2uiFullscreenOverlay(
+                    payload = fullPayload,
+                    sessionId = currentSessionId,
+                    onAction = { req ->
+                        a2uiFullscreen = null
+                        handleA2uiAction(req)
+                    },
+                    onOpenFile = openA2uiFile,
+                    onDismiss = { a2uiFullscreen = null },
+                )
+            }
+        },
     )
+    }
 
     }
     referencePicker?.let { ReferencePicker(store, composer, it, onClose = { referencePicker = null }) }
