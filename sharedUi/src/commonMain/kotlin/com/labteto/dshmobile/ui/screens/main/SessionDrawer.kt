@@ -279,7 +279,18 @@ fun SessionDrawer(
     val savedCollapsed by remember(hostKey) { prefs.collapsedProjects(hostKey) }
         .collectAsStateWithLifecycle(initialValue = emptySet())
     val collapsedNow = remember(hostKey) { mutableStateMapOf<String, Boolean>() }
-    fun isProjectCollapsed(key: String): Boolean = collapsedNow[key] ?: (key in savedCollapsed)
+    fun collapsePrefKey(key: String): String =
+        if (key == OTHER_BLOCK_KEY && selectedHostId != null) "$OTHER_BLOCK_KEY:$selectedHostId" else key
+    fun isProjectCollapsed(key: String): Boolean {
+        val prefKey = collapsePrefKey(key)
+        collapsedNow[prefKey]?.let { return it }
+        if (prefKey in savedCollapsed) return true
+        if (key == OTHER_BLOCK_KEY && selectedHostId != null) {
+            if ("open:$prefKey" in savedCollapsed) return false
+            return OTHER_BLOCK_KEY in savedCollapsed
+        }
+        return false
+    }
 
     val toast = rememberDsToast()
     val density = LocalDensity.current
@@ -655,14 +666,30 @@ fun SessionDrawer(
             )
         }
     }
-    val pickSort: (String) -> Unit = { next -> scope.launch { prefs.setSessionSort(next) } }
+    val pickSort: (String) -> Unit = { next ->
+        listState.requestScrollToItem(0)
+        scope.launch { prefs.setSessionSort(next) }
+    }
+    LaunchedEffect(selectedHostId, filter, sort) {
+        listState.scrollToItem(0)
+    }
     val filterRow: @Composable (holding: Boolean) -> Unit = { holding ->
         PrtsDrawerFilterStrip(
             hostTabs = hostTabs,
             selectedHostId = selectedHostId,
-            onSelectHost = { selectedHostId = it },
+            onSelectHost = { nextHost ->
+                if (nextHost != selectedHostId) {
+                    listState.requestScrollToItem(0)
+                    selectedHostId = nextHost
+                }
+            },
             filter = filter,
-            onFilter = { filter = it },
+            onFilter = { nextFilter ->
+                if (nextFilter != filter) {
+                    listState.requestScrollToItem(0)
+                    filter = nextFilter
+                }
+            },
             runningCount = runningCount,
             needsYouCount = needsYouCount,
             sort = if (sortByRecency) SORT_UPDATED else SORT_PROJECT,
@@ -1037,9 +1064,15 @@ fun SessionDrawer(
                             otherName = otherName,
                             isCollapsed = ::isProjectCollapsed,
                             onCollapse = { blockKey, next ->
-                                collapsedNow[blockKey] = next
+                                val prefKey = collapsePrefKey(blockKey)
+                                collapsedNow[prefKey] = next
                                 hostKey?.let { key ->
-                                    scope.launch { prefs.setProjectCollapsed(key, blockKey, next) }
+                                    scope.launch {
+                                        prefs.setProjectCollapsed(key, prefKey, next)
+                                        if (blockKey == OTHER_BLOCK_KEY && selectedHostId != null) {
+                                            prefs.setProjectCollapsed(key, "open:$prefKey", !next)
+                                        }
+                                    }
                                 }
                             },
                             reorder = reorder,
