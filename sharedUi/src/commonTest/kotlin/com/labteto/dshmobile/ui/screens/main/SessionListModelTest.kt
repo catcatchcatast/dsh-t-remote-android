@@ -101,6 +101,34 @@ class SessionListModelTest {
         assertEquals(listOf("t"), ids(blocks[1].roots))
     }
 
+    @Test
+    fun `sortBlocksByRecentActivity orders projects and their sessions by latest updatedAt with Other last`() {
+        val listable = listOf(
+            session("old-1").copy(updatedAt = 100L),
+            session("old-2").copy(updatedAt = 200L),
+            session("mid-1").copy(updatedAt = 500L),
+            session("hot-old").copy(updatedAt = 150L),
+            session("hot-new").copy(updatedAt = 900L),
+            session("loose-old").copy(updatedAt = 1000L),
+            session("loose-new").copy(updatedAt = 2000L),
+        )
+        val raw = buildSessionBlocks(
+            listable = listable,
+            workspaces = listOf(
+                workspace("OldProj", "old-1", "old-2"),
+                workspace("MidProj", "mid-1"),
+                workspace("HotProj", "hot-old", "hot-new"),
+            ),
+            nestedIds = emptySet(),
+            ungroupedOrder = listOf("loose-old", "loose-new"),
+        )
+        val sorted = sortBlocksByRecentActivity(raw)
+        assertEquals(listOf("HotProj", "MidProj", "OldProj", OTHER_BLOCK_KEY), sorted.map { it.key })
+        assertEquals(listOf("hot-new", "hot-old"), ids(sorted[0].roots))
+        assertEquals(listOf("old-2", "old-1"), ids(sorted[2].roots))
+        assertEquals(listOf("loose-new", "loose-old"), ids(sorted[3].roots))
+    }
+
     // ---- live order while dragging ------------------------------------------------------------
 
     @Test

@@ -420,8 +420,9 @@ fun SessionDrawer(
     // harness's order, then the sessions that belong to none, in the order saved on this phone.
     // Manual order is the blocks end to end, which is what `sessionSort = manual` means.
     val ungroupedOrder = ungroupedOverride ?: savedUngrouped
-    val blocks = remember(listable, workspaces, nestedIds, ungroupedOrder) {
-        buildSessionBlocks(listable, workspaces, nestedIds, ungroupedOrder)
+    val blocks = remember(listable, workspaces, nestedIds, ungroupedOrder, byProject) {
+        val built = buildSessionBlocks(listable, workspaces, nestedIds, ungroupedOrder)
+        if (byProject) sortBlocksByRecentActivity(built) else built
     }
     val roots = remember(blocks, sortByRecency) {
         val ordered = flattenBlocks(blocks)

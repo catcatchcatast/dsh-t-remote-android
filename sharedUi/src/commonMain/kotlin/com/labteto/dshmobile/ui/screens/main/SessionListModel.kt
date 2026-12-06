@@ -84,6 +84,23 @@ internal fun buildSessionBlocks(
     return blocks
 }
 
+/**
+ * Orders project blocks by their most recently active session (highest [SessionRow.updatedAt] first),
+ * and sorts sessions inside each block newest-activity-first. The ungrouped [OTHER_BLOCK_KEY] block
+ * always stays at the bottom.
+ */
+internal fun sortBlocksByRecentActivity(blocks: List<SessionBlock>): List<SessionBlock> {
+    val projects = blocks.filterNot { it.isOther }.map { block ->
+        block.copy(roots = block.roots.sortedByDescending(SessionRow::updatedAt))
+    }.sortedByDescending { block ->
+        block.roots.maxOfOrNull(SessionRow::updatedAt) ?: 0L
+    }
+    val others = blocks.filter { it.isOther }.map { block ->
+        block.copy(roots = block.roots.sortedByDescending(SessionRow::updatedAt))
+    }
+    return projects + others
+}
+
 /** The blocks' rows end to end: the flat "Manual" list. */
 internal fun flattenBlocks(blocks: List<SessionBlock>): List<SessionRow> = blocks.flatMap { it.roots }
 
