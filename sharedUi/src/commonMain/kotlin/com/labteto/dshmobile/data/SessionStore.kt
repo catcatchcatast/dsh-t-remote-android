@@ -766,6 +766,14 @@ class SessionStore(
     private val _currentSessionId = MutableStateFlow<String?>(null)
     val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
 
+    /**
+     * False while a newly connected host is still running its initial [baseline] to list sessions
+     * and open the landing conversation. Keeps the transcript on its skeleton instead of flashing
+     * the blank-session welcome hero before the real session opens.
+     */
+    private val _baselineSettled = MutableStateFlow(false)
+    val baselineSettled: StateFlow<Boolean> = _baselineSettled.asStateFlow()
+
     /** Sessions that finished a run while not currently open and have not been viewed yet. */
     private val _unreadCompletedSessionIds = MutableStateFlow<Set<String>>(emptySet())
     val unreadCompletedSessionIds: StateFlow<Set<String>> = _unreadCompletedSessionIds.asStateFlow()
@@ -1206,6 +1214,7 @@ class SessionStore(
             uiAddonsDiscovery.cancel()
             _uiAddonsInventory.value = null
             _activeHostId.value = null
+            _baselineSettled.value = false
             synchronized(lock) { hostCatalogCache.clear() }
         }
         else if (prev.phase == ConnectionPhase.CONNECTED && state.phase != ConnectionPhase.CONNECTED) questionSessions.disconnect()
@@ -1270,6 +1279,7 @@ class SessionStore(
             } catch (e: Exception) {
                 log("baseline failed", e)
             } finally {
+                _baselineSettled.value = true
                 baselineMutex.unlock()
             }
         }

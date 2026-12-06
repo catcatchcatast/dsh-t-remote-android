@@ -156,6 +156,7 @@ fun ChatContent(
 
     val conversation by store.currentConversation.collectAsStateWithLifecycle()
     val currentSessionId by store.currentSessionId.collectAsStateWithLifecycle()
+    val baselineSettled by store.baselineSettled.collectAsStateWithLifecycle()
     // Null for an ordinary session, non-null while a subagent child is open. A child is the
     // harness's to drive, not the reader's: which controls still mean anything depends on it.
     val currentSubagent by store.currentSubagent.collectAsStateWithLifecycle()
@@ -277,7 +278,7 @@ fun ChatContent(
                     when (current) {
                         ChatTab.Chat -> ChatTranscript(
                             conversation = conversation,
-                            loading = conversation == null && currentSessionId != null,
+                            loading = conversation == null && (currentSessionId != null || !baselineSettled),
                             loadingOlder = loadingOlder,
                             loadOlderFailed = loadOlderFailed,
                             context = nodeContext,

@@ -251,9 +251,9 @@ class ConnectionManager @Inject constructor(
     @Volatile
     private var serviceWanted = false
 
-    /** User's explicit "Keep connected in background" preference. */
+    /** User's "Keep connected in background" preference (enabled by default for minimum-power live push & zero-reconnect resume). */
     @Volatile
-    private var keepConnectedSetting = false
+    private var keepConnectedSetting = true
 
     /** True while at least one session is actively running or waiting for approval/question. */
     @Volatile
@@ -317,6 +317,18 @@ class ConnectionManager @Inject constructor(
                     keepConnectedSetting = enabled
                     reconcileBackgroundService()
                 }
+        }
+        // Kick off Tailnet mesh auto-connect at process startup in parallel with tsnet warmup,
+        // without waiting for ConnectScreen composition.
+        scope.launch {
+            val settings = runCatching { hostsStore.settingsOnce() }.getOrNull() ?: return@launch
+            if (settings.autoConnectLast &&
+                settings.connectMode != ConnectMode.LOOPBACK &&
+                activeHost == null &&
+                peerMeshManager.peers.value.any { it.enabled }
+            ) {
+                connect(peerMeshManager.meshHostConfig())
+            }
         }
         registerNetworkMonitor()
     }

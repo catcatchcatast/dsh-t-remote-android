@@ -564,8 +564,10 @@ fun ChatScreen(
                 tabsVisible = tabsVisible,
                 title = title,
                 running = conversation?.running == true,
-                needsYou = pendingApproval?.sessionId == currentSessionId ||
-                    pendingQuestions?.sessionId == currentSessionId,
+                needsYou = currentSessionId != null && (
+                    pendingApproval?.sessionId == currentSessionId ||
+                        pendingQuestions?.sessionId == currentSessionId
+                    ),
                 models = models,
                 // A child session runs on the model its parent gave it, and the host refuses a
                 // switch there; the chip states the model but offers no picker that could fail.
@@ -615,24 +617,13 @@ fun ChatScreen(
             val shownError = connectionError.takeIf { setupProblem == null || !connected }
 
             // When the harness is the one on this phone and it is down, its own notice says why
-            // and offers Restart. The stream error and the plain "Reconnecting" strip would only
-            // say half of that, in transport words, so they stand aside while it shows.
-            val rawReconnecting = (conversation?.gap == true || connection.phase == com.labteto.dshmobile.connection.ConnectionPhase.RECONNECTING) &&
-                shownError == null
-            var showReconnecting by remember { mutableStateOf(false) }
-            LaunchedEffect(rawReconnecting) {
-                if (rawReconnecting) {
-                    kotlinx.coroutines.delay(4_000L)
-                    showReconnecting = true
-                } else {
-                    showReconnecting = false
-                }
-            }
+            // and offers Restart. Automatic reconnecting is silent (the top-bar host dot already
+            // reflects live connectivity without popping a non-actionable banner over chat).
             com.labteto.dshmobile.ui.screens.runtime.BuiltInChatNotice {
                 val folderGone = stringResource(R.string.projects_session_folder_gone)
                 ChatConnectionBanners(
                     error = shownError,
-                    reconnecting = showReconnecting,
+                    reconnecting = false,
                     onRetry = { store.retryConnection() },
                     // The session's folder was deleted or renamed (a project removed on the phone):
                     // said plainly rather than as the harness's working-directory error.

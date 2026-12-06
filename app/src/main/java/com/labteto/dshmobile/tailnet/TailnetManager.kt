@@ -133,7 +133,7 @@ class TailnetManager @Inject constructor(
                 resolveTailnetAddresses(q)?.let { return it }
             }
             try {
-                Thread.sleep(350L)
+                Thread.sleep(80L)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 return null
@@ -154,11 +154,11 @@ class TailnetManager @Inject constructor(
             val startRaw = handle.start(buildStartConfigJson())
             parseError(startRaw)?.let { throw IllegalStateException(it) }
             refreshLocked(handle)
-            // Poll briefly while tsnet transitions from `no_state`/`starting` -> `running` so activeProxy & peers are ready automatically.
+            // Poll tightly while tsnet transitions from `no_state`/`starting` -> `running` so activeProxy & peers are ready ASAP.
             var attempts = 0
-            while ((_uiState.value.state == "no_state" || _uiState.value.state == "starting") && attempts < 45) {
+            while ((_uiState.value.state == "no_state" || _uiState.value.state == "starting") && attempts < 180) {
                 attempts++
-                kotlinx.coroutines.delay(350L)
+                kotlinx.coroutines.delay(80L)
                 refreshLocked(handle)
             }
         } catch (t: Throwable) {

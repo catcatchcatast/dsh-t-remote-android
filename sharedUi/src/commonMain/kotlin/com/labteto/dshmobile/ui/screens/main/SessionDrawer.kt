@@ -337,9 +337,8 @@ fun SessionDrawer(
         scope = scope,
         read = { store.refreshSessions(quiet = true) },
         onDone = { haptics.confirm() },
-        onFailed = { reason ->
+        onFailed = { _ ->
             haptics.reject()
-            refreshFailure = failureNotice(refreshFailedLabel, reason)
         },
     )
     val refreshPhase by refresh.phase.collectAsStateWithLifecycle()
@@ -523,7 +522,6 @@ fun SessionDrawer(
         reorder.itemKeyOf = { group, id -> if (group == PROJECTS_GROUP) projectKey(id) else rowKey(id) }
         reorder.keysOf = ::keysForUnit
         reorder.onDropped = { drop ->
-            if (drop.releasedOutside) toast.second(staysInProjectText)
             if (drop.changed) {
                 scope.launch {
                     val anchor = anchorAfterMove(drop.order, drop.id)

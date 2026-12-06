@@ -327,8 +327,6 @@ internal fun CommandSheet(
                     minSegmentHeight = 30.dp,
                 )
             }
-            // Why a control is dead, in the same place the mode's own explanation goes, rather than
-            // as a subtitle that would have to repeat itself on both attach rows.
             if (!canAttach) {
                 Text(
                     stringResource(R.string.err_attachment_failed),
@@ -340,25 +338,6 @@ internal fun CommandSheet(
                     stringResource(R.string.err_file_subagent_unsupported),
                     style = DsType.caption11,
                     color = colors.warnLabel,
-                )
-            }
-            Text(
-                stringResource(
-                    when {
-                        !running && mode == DELIVERY_STEER -> R.string.chat_composer_steer_idle
-                        mode == DELIVERY_STEER -> R.string.chat_composer_mode_steer_hint
-                        else -> R.string.chat_composer_mode_queue_hint
-                    },
-                ),
-                style = DsType.caption11,
-                color = colors.labelTertiary,
-            )
-            // The per-message version of this choice is a hold on send, which nothing else points at.
-            if (running) {
-                Text(
-                    stringResource(R.string.hold_send_tip),
-                    style = DsType.caption11,
-                    color = colors.labelTertiary,
                 )
             }
         }

@@ -106,26 +106,28 @@ class NotificationObserver @Inject constructor(
     }
 
     /**
-     * Keep [appInForeground] in step with the activity stack. `start()` runs from
-     * `Application.onCreate`, before any activity exists, so counting start/stop pairs is
-     * exact from the first activity on.
+     * Keep [appInForeground] in step with the resumed activity. Using resume/pause rather than
+     * start/stop flips [appInForeground] to false the instant the user hits Home, switches apps,
+     * or locks the screen — avoiding the ~500-800ms exit-animation window where fast responses
+     * could otherwise be misclassified as foreground.
      */
     private fun trackAppForeground() {
         (context as? Application)?.registerActivityLifecycleCallbacks(
             object : Application.ActivityLifecycleCallbacks {
-                private var startedActivities = 0
+                private var resumedActivities = 0
 
-                override fun onActivityStarted(activity: Activity) {
-                    if (++startedActivities == 1) appInForeground = true
+                override fun onActivityResumed(activity: Activity) {
+                    if (++resumedActivities == 1) appInForeground = true
                 }
 
-                override fun onActivityStopped(activity: Activity) {
-                    if (--startedActivities == 0) appInForeground = false
+                override fun onActivityPaused(activity: Activity) {
+                    resumedActivities = (resumedActivities - 1).coerceAtLeast(0)
+                    if (resumedActivities == 0) appInForeground = false
                 }
 
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-                override fun onActivityResumed(activity: Activity) {}
-                override fun onActivityPaused(activity: Activity) {}
+                override fun onActivityStarted(activity: Activity) {}
+                override fun onActivityStopped(activity: Activity) {}
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
                 override fun onActivityDestroyed(activity: Activity) {}
             },
@@ -170,9 +172,18 @@ class NotificationObserver @Inject constructor(
     }
 
     private fun maybeNotify(event: CompletionEvent) {
-        if (!notifications.canPost()) return
-        // Suppress only the completion the user can already see happening.
-        if (appInForeground && store.isSessionOpen(event.sessionId)) return
+        if (!notifications.canPost()) {
+            android.util.Log.w("DshNotify", "skipped ${event.dedupKey}: POST_NOTIFICATIONS not granted")
+            return
+        }
+        val needsUserAction = event is CompletionEvent.ReviewRequested || event is CompletionEvent.QuestionRequested
+        // Suppress only passive completions while the user is actively staring at that exact
+        // session in foreground. Action-required prompts (approvals & user questions) always alert.
+        if (!needsUserAction && appInForeground && store.isSessionOpen(event.sessionId)) return
+        // Skip subagent turn/idle chatter (matches desktop setting); always keep user-action prompts.
+        if ((event is CompletionEvent.TurnComplete || event is CompletionEvent.SessionIdle) && isSubagentSession(event.sessionId)) {
+            return
+        }
 
         val spec = when (event) {
             is CompletionEvent.TurnComplete -> {
@@ -237,6 +248,7 @@ class NotificationObserver @Inject constructor(
             ?.let { hostId -> peerMeshManager.peerBadges.value[hostId]?.label ?: hostId }
         val text = if (hostLabel != null) "[$hostLabel] $rawText" else rawText
         val id = notificationId(event.sessionId, spec.channel)
+        android.util.Log.i("DshNotify", "post ch=${spec.channel} id=$id key=${event.dedupKey} title=${spec.title}")
         notifications.postSession(spec.channel, id, spec.title, text, event.sessionId, spec.actionLabel)
     }
 
@@ -248,8 +260,14 @@ class NotificationObserver @Inject constructor(
         val text: String? = null,
     )
 
+    private fun isSubagentSession(sessionId: String): Boolean =
+        store.sessions.value.firstOrNull { it.sessionId == sessionId }?.subagent != null
+
     private fun sessionTitle(sessionId: String): String? =
-        store.sessions.value.firstOrNull { it.sessionId == sessionId }?.title
+        store.sessions.value.firstOrNull { it.sessionId == sessionId }?.let { row ->
+            row.title?.takeIf { it.isNotBlank() }
+                ?: row.cwd?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() }
+        }
 
     private fun notificationId(sessionId: String, channel: String): Int {
         val offset = when (channel) {

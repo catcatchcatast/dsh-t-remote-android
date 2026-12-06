@@ -39,6 +39,7 @@ class HostsStore @Inject constructor(
         val AUTO_RELAY = booleanPreferencesKey("auto_relay")
         val CONNECT_MODE = stringPreferencesKey("connect_mode")
         val BACKGROUND = booleanPreferencesKey("background")
+        val BACKGROUND_V2 = booleanPreferencesKey("background_keep_alive_v2")
         val NOTIFY_TURN = booleanPreferencesKey("notify_turn")
         val NOTIFY_GOAL = booleanPreferencesKey("notify_goal")
         val NOTIFY_ACTION = booleanPreferencesKey("notify_action")
@@ -93,7 +94,7 @@ class HostsStore @Inject constructor(
             autoStartBuiltInHarness = prefs[Keys.AUTO_START_BUILT_IN] ?: false,
             autoConnectRelay = prefs[Keys.AUTO_RELAY] ?: false,
             connectMode = ConnectMode.of(prefs[Keys.CONNECT_MODE]),
-            keepConnectedInBackground = prefs[Keys.BACKGROUND] ?: false,
+            keepConnectedInBackground = prefs[Keys.BACKGROUND_V2] ?: true,
             notifyTurnComplete = prefs[Keys.NOTIFY_TURN] ?: true,
             notifyGoal = prefs[Keys.NOTIFY_GOAL] ?: true,
             notifyNeedsAction = prefs[Keys.NOTIFY_ACTION] ?: true,
@@ -310,6 +311,7 @@ class HostsStore @Inject constructor(
             prefs[Keys.AUTO_RELAY] = next.autoConnectRelay
             prefs[Keys.CONNECT_MODE] = next.connectMode
             prefs[Keys.BACKGROUND] = next.keepConnectedInBackground
+            prefs[Keys.BACKGROUND_V2] = next.keepConnectedInBackground
             prefs[Keys.NOTIFY_TURN] = next.notifyTurnComplete
             prefs[Keys.NOTIFY_GOAL] = next.notifyGoal
             prefs[Keys.NOTIFY_ACTION] = next.notifyNeedsAction

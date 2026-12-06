@@ -718,10 +718,11 @@ class PeerMeshMuxSocket(
         if (closed.get()) return
         val baseMs = if (backgroundMode) {
             when (nextAttempt) {
-                1 -> 3_000L
-                2 -> 8_000L
-                3 -> 20_000L
-                else -> 45_000L
+                1 -> 5_000L
+                2 -> 15_000L
+                3 -> 45_000L
+                4 -> 90_000L
+                else -> 120_000L
             }
         } else {
             when (nextAttempt) {

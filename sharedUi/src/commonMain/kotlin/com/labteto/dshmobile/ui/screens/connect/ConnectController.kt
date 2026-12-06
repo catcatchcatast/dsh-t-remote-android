@@ -303,6 +303,7 @@ class ConnectController(
      * screen a suggestion, and would do it before the user had a chance to look at it.
      */
     private suspend fun autoConnect() {
+        if (link.state.value.phase != ConnectionPhase.DISCONNECTED) return
         val settings = store.settings()
         val mode = settings.connectMode
         if (mode == ConnectMode.LOOPBACK) {
