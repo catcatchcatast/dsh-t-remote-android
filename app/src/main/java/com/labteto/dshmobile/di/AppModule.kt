@@ -84,7 +84,7 @@ object AppModule {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(45, TimeUnit.SECONDS)
         .build()
 
     @Provides
@@ -109,6 +109,8 @@ object AppModule {
     ): SessionStore = SessionStore(AndroidStorePlatform(context), connection, hostsStore).also { store ->
         peerMeshManager.bindActiveHostProvider { store.activeHostId.value }
         store.bindNudgeOfflinePeers { peerMeshManager.nudgeOfflinePeers() }
+        store.bindActiveWorkListener { active -> connection.setHasActiveWork(active) }
+        connection.bindOnWakeCallback { store.onWakeOrNetworkRecovered() }
         val bridgeScope = kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
         )

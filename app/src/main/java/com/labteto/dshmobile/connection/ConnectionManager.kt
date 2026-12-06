@@ -2,6 +2,9 @@ package com.labteto.dshmobile.connection
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import androidx.core.content.ContextCompat
 import com.labteto.dshmobile.core.wire.ConnectionLoop
 import com.labteto.dshmobile.core.wire.ConnectionState
@@ -17,13 +20,19 @@ import com.labteto.dshmobile.core.wire.RemoteStreamMux
 import com.labteto.dshmobile.core.wire.dto.RemoteEventFrame
 import com.labteto.dshmobile.core.wire.TransportFailure
 import com.labteto.dshmobile.core.wire.TransportFailures
+import com.labteto.dshmobile.tailnet.PeerMeshManager
+import com.labteto.dshmobile.tailnet.TailnetManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -38,6 +47,8 @@ class ConnectionManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val clientFactory: HarnessClientFactory,
     private val hostsStore: HostsStore,
+    private val peerMeshManager: PeerMeshManager,
+    private val tailnetManager: TailnetManager,
 ) : HarnessConnection {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -240,9 +251,121 @@ class ConnectionManager @Inject constructor(
     @Volatile
     private var serviceWanted = false
 
-    private val startedActivities = StartedActivities(context) {
-        // Off the main thread: the start is a binder call.
-        scope.launch { serviceStarter.onAppVisible() }
+    /** User's explicit "Keep connected in background" preference. */
+    @Volatile
+    private var keepConnectedSetting = false
+
+    /** True while at least one session is actively running or waiting for approval/question. */
+    @Volatile
+    private var hasActiveWork = false
+
+    /** Optional hook invoked when app returns to foreground or default network recovers. */
+    @Volatile
+    private var onWakeCallback: (() -> Unit)? = null
+
+    private var idleSleepJob: Job? = null
+    private var networkRecoveryJob: Job? = null
+    @Volatile
+    private var lastNetworkHandle: Long? = null
+    @Volatile
+    private var networkLost = false
+
+    fun bindOnWakeCallback(callback: () -> Unit) {
+        onWakeCallback = callback
+    }
+
+    /**
+     * Called by [SessionStore] whenever active work (any running session or pending interaction)
+     * changes. Keeps [ConnectionService] alive automatically while tasks run so real-time
+     * completion/approval notifications arrive in background, and lets it sleep cleanly once idle
+     * to save battery.
+     */
+    fun setHasActiveWork(active: Boolean) {
+        if (hasActiveWork == active) return
+        hasActiveWork = active
+        scope.launch { reconcileBackgroundService() }
+    }
+
+    private val startedActivities = StartedActivities(
+        context = context,
+        onBecameVisible = {
+            scope.launch {
+                idleSleepJob?.cancel()
+                idleSleepJob = null
+                peerMeshManager.setBackgroundMode(false)
+                reconcileBackgroundService()
+                serviceStarter.onAppVisible()
+                loop?.nudgeNow()
+                peerMeshManager.nudgeOfflinePeers()
+                onWakeCallback?.invoke()
+            }
+        },
+        onBecameHidden = {
+            scope.launch {
+                peerMeshManager.setBackgroundMode(true)
+                reconcileBackgroundService()
+            }
+        },
+    )
+
+    init {
+        scope.launch {
+            hostsStore.settings
+                .map { it.keepConnectedInBackground }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    keepConnectedSetting = enabled
+                    reconcileBackgroundService()
+                }
+        }
+        registerNetworkMonitor()
+    }
+
+    private fun registerNetworkMonitor() {
+        runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val handle = network.networkHandle
+                    val prev = lastNetworkHandle
+                    lastNetworkHandle = handle
+                    val wasLost = networkLost
+                    networkLost = false
+                    // Skip the initial startup callback; act on actual recovery or Wi-Fi <-> 5G handoff.
+                    if (prev != null && (prev != handle || wasLost)) {
+                        scheduleNetworkRecovery()
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    networkLost = true
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    val handle = network.networkHandle
+                    if (lastNetworkHandle != null && lastNetworkHandle != handle) {
+                        lastNetworkHandle = handle
+                        scheduleNetworkRecovery()
+                    }
+                }
+            })
+        }
+    }
+
+    private fun scheduleNetworkRecovery() {
+        networkRecoveryJob?.cancel()
+        networkRecoveryJob = scope.launch {
+            delay(NETWORK_RECOVERY_DEBOUNCE_MS)
+            if (activeHost == null) return@launch
+            if (tailnetManager.uiState.value.state == "running") {
+                runCatching { tailnetManager.refresh() }
+            }
+            loop?.nudgeNow()
+            peerMeshManager.nudgeOfflinePeers()
+            if (startedActivities.visible) {
+                onWakeCallback?.invoke()
+            }
+        }
     }
 
     /**
@@ -270,9 +393,42 @@ class ConnectionManager @Inject constructor(
     internal fun serviceStillWanted(): Boolean = serviceWanted && activeHost != null
 
     private fun maybeStartService() {
-        val settings = runBlockingRead { hostsStore.settingsOnce() }
-        serviceWanted = settings.keepConnectedInBackground
-        if (serviceWanted) serviceStarter.ensureStarted()
+        scope.launch { reconcileBackgroundService() }
+    }
+
+    /**
+     * Battery-smart minimum background keep-alive:
+     * - While visible and connected: pre-arms [ConnectionService] (zero WakeLock, silent low-priority
+     *   notification) so brief app-switches never freeze sockets.
+     * - While backgrounded: keeps alive if user explicitly opted in OR while any session is running /
+     *   awaiting approval (so real-time notifications arrive). Once idle in background, stops the
+     *   service cleanly after [BACKGROUND_IDLE_GRACE_MS] (2 minutes) for near-zero idle battery drain.
+     */
+    private fun reconcileBackgroundService() {
+        if (activeHost == null) {
+            idleSleepJob?.cancel()
+            idleSleepJob = null
+            if (serviceWanted) stopService()
+            return
+        }
+        val visible = startedActivities.visible
+        if (visible || keepConnectedSetting || hasActiveWork) {
+            idleSleepJob?.cancel()
+            idleSleepJob = null
+            serviceWanted = true
+            serviceStarter.ensureStarted()
+            return
+        }
+        // Hidden, not pinned in settings, and no running/pending work: hold a brief grace window
+        // for quick app-switches, then release the foreground service cleanly to save battery.
+        if (idleSleepJob?.isActive != true && serviceWanted) {
+            idleSleepJob = scope.launch {
+                delay(BACKGROUND_IDLE_GRACE_MS)
+                if (!startedActivities.visible && !keepConnectedSetting && !hasActiveWork) {
+                    stopService()
+                }
+            }
+        }
     }
 
     private fun launchService(foreground: Boolean): Boolean {
@@ -287,6 +443,8 @@ class ConnectionManager @Inject constructor(
         context.stopService(Intent(context, ConnectionService::class.java))
     }
 
-    private fun <T> runBlockingRead(block: suspend () -> T): T =
-        kotlinx.coroutines.runBlocking { block() }
+    private companion object {
+        const val BACKGROUND_IDLE_GRACE_MS = 120_000L
+        const val NETWORK_RECOVERY_DEBOUNCE_MS = 450L
+    }
 }

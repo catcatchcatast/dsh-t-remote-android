@@ -617,11 +617,22 @@ fun ChatScreen(
             // When the harness is the one on this phone and it is down, its own notice says why
             // and offers Restart. The stream error and the plain "Reconnecting" strip would only
             // say half of that, in transport words, so they stand aside while it shows.
+            val rawReconnecting = (conversation?.gap == true || connection.phase == com.labteto.dshmobile.connection.ConnectionPhase.RECONNECTING) &&
+                shownError == null
+            var showReconnecting by remember { mutableStateOf(false) }
+            LaunchedEffect(rawReconnecting) {
+                if (rawReconnecting) {
+                    kotlinx.coroutines.delay(4_000L)
+                    showReconnecting = true
+                } else {
+                    showReconnecting = false
+                }
+            }
             com.labteto.dshmobile.ui.screens.runtime.BuiltInChatNotice {
                 val folderGone = stringResource(R.string.projects_session_folder_gone)
                 ChatConnectionBanners(
                     error = shownError,
-                    reconnecting = conversation?.gap == true && connectionError == null,
+                    reconnecting = showReconnecting,
                     onRetry = { store.retryConnection() },
                     // The session's folder was deleted or renamed (a project removed on the phone):
                     // said plainly rather than as the harness's working-directory error.

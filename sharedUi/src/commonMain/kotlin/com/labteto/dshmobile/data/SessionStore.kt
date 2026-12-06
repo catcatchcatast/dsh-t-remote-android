@@ -368,7 +368,7 @@ class SessionStore(
     private val noCurrentGoalMessage = { platform.noCurrentGoalMessage }
     private val migrationRequiredMessage = { platform.migrationRequiredMessage }
     private val subagentReadOnlyMessage = { platform.subagentReadOnlyMessage }
-    private val featureAvailability = FeatureAvailability { setConnectionError(it.message) }
+    private val featureAvailability = FeatureAvailability { log("feature probe failed: ${it.message}") }
     val automationAvailable = featureAvailability.state(HarnessFeature.AUTOMATION)
     val pluginManagementAvailable = featureAvailability.state(HarnessFeature.PLUGIN_MANAGEMENT)
     /** Whether the harness mounts the plugin market (`pluginMarket`); null until a call has told. */
@@ -522,9 +522,61 @@ class SessionStore(
     private var peerOnlineSyncJob: Job? = null
     @Volatile
     private var nudgeOfflinePeersCallback: (() -> Unit)? = null
+    @Volatile
+    private var sessionEventListener: ((String, SessionEventEnvelope) -> Unit)? = null
+    @Volatile
+    private var runningSeedListener: ((Set<String>) -> Unit)? = null
+    @Volatile
+    private var sessionIdleListener: ((String) -> Unit)? = null
+    @Volatile
+    private var activeWorkListener: ((Boolean) -> Unit)? = null
+    private var currentFollowGap: Boolean = false
 
     fun bindNudgeOfflinePeers(callback: () -> Unit) {
         nudgeOfflinePeersCallback = callback
+    }
+
+    fun bindSessionEventListener(listener: (String, SessionEventEnvelope) -> Unit) {
+        sessionEventListener = listener
+    }
+
+    fun bindRunningSeedListener(listener: (Set<String>) -> Unit) {
+        runningSeedListener = listener
+        val running = synchronized(lock) { runningBySession.filterValues { it }.keys.toSet() }
+        if (running.isNotEmpty()) listener(running)
+    }
+
+    fun bindSessionIdleListener(listener: (String) -> Unit) {
+        sessionIdleListener = listener
+    }
+
+    fun bindActiveWorkListener(listener: (Boolean) -> Unit) {
+        activeWorkListener = listener
+        val hasActive = synchronized(lock) {
+            sessionRows.values.any { it.running || pendingInteractionForLocked(it.sessionId) != null }
+        }
+        listener(hasActive)
+    }
+
+    /**
+     * Silently heals the open session and session list after returning from background or
+     * recovering from a network switch (Wi-Fi <-> 5G), without flashing red error banners.
+     */
+    fun onWakeOrNetworkRecovered() {
+        if (connection.state.value.phase != ConnectionPhase.CONNECTED) return
+        scope.launch {
+            refreshSessionsIfStale(force = true)
+            val reopen = synchronized(lock) {
+                val sid = currentId ?: return@synchronized null
+                val open = openCount
+                val deadFollow = followJob == null || followJob?.isActive != true || currentFollowGap
+                if (deadFollow) sid to open else null
+            }
+            if (reopen != null) {
+                startFollow(reopen.first, reopen.second)
+                startJobs(reopen.first, reopen.second)
+            }
+        }
     }
 
     fun updatePeerHomes(homes: Map<String, String>) {
@@ -575,7 +627,7 @@ class SessionStore(
                 val open = openCount
                 val openHostId = sid?.let { com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(it) }
                 if (sid != null && openHostId != null && openHostId in batch) {
-                    val needsFollow = followJob == null || followJob?.isActive != true || !followSnapshotLoaded
+                    val needsFollow = followJob == null || followJob?.isActive != true || !followSnapshotLoaded || currentFollowGap
                     val needsModels = _models.value == null
                     val cached = hostCatalogCache[openHostId]
                     val needsHostCatalog = cached == null || cached.agentPresets == null || cached.permissionCatalog == null
@@ -1824,6 +1876,7 @@ class SessionStore(
     }
 
     private fun setRunning(sessionId: String, running: Boolean) {
+        var becameIdle = false
         synchronized(lock) {
             val prevRunning = runningBySession[sessionId]
             runningBySession[sessionId] = running
@@ -1831,8 +1884,11 @@ class SessionStore(
                 if (sessionId in _unreadCompletedSessionIds.value) {
                     _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value - sessionId
                 }
-            } else if (prevRunning == true && sessionId != currentId) {
-                _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value + sessionId
+            } else if (prevRunning == true) {
+                becameIdle = true
+                if (sessionId != currentId) {
+                    _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value + sessionId
+                }
             }
             var rowChanged = false
             sessionRows[sessionId]?.let {
@@ -1850,6 +1906,11 @@ class SessionStore(
                 if (prevRunning != running) publishCatalogSubagentsLocked()
             }
             if (rowChanged) emitSessionsLocked()
+        }
+        if (running) {
+            runningSeedListener?.invoke(setOf(sessionId))
+        } else if (becameIdle) {
+            sessionIdleListener?.invoke(sessionId)
         }
     }
 
@@ -1926,7 +1987,37 @@ class SessionStore(
     }
 
     private fun setConnectionError(message: String?) {
-        _connectionError.value = message
+        val text = message?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (isTransientConnectionNoise(text)) {
+            log("suppressed transient connection error: $text")
+            return
+        }
+        _connectionError.value = text
+    }
+
+    private fun isTransientConnectionNoise(message: String?): Boolean {
+        val m = message?.trim()?.lowercase() ?: return true
+        if (m.isEmpty()) return true
+        // Transient disconnect / offline / network blip errors heal automatically via reconnect loops.
+        val isTransportBlip = m.contains("disconnected") ||
+            m.contains("is offline") ||
+            m.contains("已离线") ||
+            m.contains("peer-mesh/host-") ||
+            m.contains("socket closed") ||
+            m.contains("socketexception") ||
+            m.contains("eofexception") ||
+            m.contains("streamreset") ||
+            m.contains("broken pipe") ||
+            m.contains("connection reset") ||
+            m.contains("connection abort") ||
+            m.contains("canceled") ||
+            m.contains("cancelled") ||
+            m.contains("unreachable") ||
+            m.contains("timed out") ||
+            m.contains("timeout")
+        if (isTransportBlip) return true
+        if (connection.state.value.phase != ConnectionPhase.CONNECTED) return true
+        return false
     }
 
     /**
@@ -2026,6 +2117,7 @@ class SessionStore(
         val merged = snapshot.copy(
             blank = blank,
             running = running,
+            gap = snapshot.gap || currentFollowGap,
             hasMore = currentHasMore,
             queue = queue,
             projections = currentProjections.mapValues { it.value.value },
@@ -2063,11 +2155,14 @@ class SessionStore(
 
     private fun emitSessionsLocked() {
         val rows = ArrayList<SessionRow>(sessionRows.size)
+        var hasActive = false
         for (row in sessionRows.values) {
             val pending = pendingInteractionForLocked(row.sessionId)
+            if (row.running || pending != null) hasActive = true
             rows.add(if (row.pendingInteraction == pending) row else row.copy(pendingInteraction = pending))
         }
         if (_sessions.value != rows) _sessions.value = rows
+        activeWorkListener?.invoke(hasActive)
     }
 
     private fun emitWorkspacesLocked() {
@@ -2179,6 +2274,8 @@ class SessionStore(
     }
 
     private fun applySessionListResult(items: List<SessionSummary>, scopedHosts: Set<String>?) {
+        val newlyIdle = mutableListOf<String>()
+        val runningSeed = mutableSetOf<String>()
         synchronized(lock) {
             val previous = if (sessionRows.isEmpty()) emptyMap() else HashMap(sessionRows)
             if (scopedHosts == null) {
@@ -2198,14 +2295,18 @@ class SessionStore(
                     listedIsCurrent = item.projections?.kind != "cached",
                 )?.also { titleBySession[item.sessionId] = it }
                 val wasRunning = runningBySession[item.sessionId] == true
-            runningBySession[item.sessionId] = item.running
-            if (item.running) {
-                if (item.sessionId in _unreadCompletedSessionIds.value) {
-                    _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value - item.sessionId
+                runningBySession[item.sessionId] = item.running
+                if (item.running) {
+                    runningSeed.add(item.sessionId)
+                    if (item.sessionId in _unreadCompletedSessionIds.value) {
+                        _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value - item.sessionId
+                    }
+                } else if (wasRunning) {
+                    newlyIdle.add(item.sessionId)
+                    if (item.sessionId != currentId) {
+                        _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value + item.sessionId
+                    }
                 }
-            } else if (wasRunning && item.sessionId != currentId) {
-                _unreadCompletedSessionIds.value = _unreadCompletedSessionIds.value + item.sessionId
-            }
                 val built = SessionRow(
                     sessionId = item.sessionId,
                     title = title,
@@ -2239,6 +2340,12 @@ class SessionStore(
                 rebuildCurrentLocked()
             }
             emitSessionsLocked()
+        }
+        if (runningSeed.isNotEmpty()) {
+            runningSeedListener?.invoke(runningSeed)
+        }
+        for (sid in newlyIdle) {
+            sessionIdleListener?.invoke(sid)
         }
     }
 
@@ -2314,6 +2421,7 @@ class SessionStore(
             // Opened again, even the same session: the follow snapshot replaces every projection,
             // so a switch started against the old ones has nothing left to be confirmed by.
             permissionSwitch.reset()
+            currentFollowGap = false
             if (!same) {
                 followSnapshotLoaded = false
                 currentEvents.clear()
@@ -2417,7 +2525,16 @@ class SessionStore(
                 }.onFailure { failure ->
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
                     log("session/follow ended for $sessionId", failure)
-                    setConnectionError(failure.message)
+                    if (isTransientConnectionNoise(failure.message)) {
+                        synchronized(lock) {
+                            if (currentId == sessionId && !currentFollowGap) {
+                                currentFollowGap = true
+                                rebuildCurrentLocked()
+                            }
+                        }
+                    } else {
+                        setConnectionError(failure.message)
+                    }
                 }
             }
         }
@@ -2515,6 +2632,7 @@ class SessionStore(
         synchronized(lock) {
             if (currentId != sessionId) return@synchronized
             followSnapshotLoaded = true
+            currentFollowGap = false
             followCursor = frame.cursor
             currentEvents.clear()
             currentEvents.addAll(page)
@@ -2537,6 +2655,7 @@ class SessionStore(
     private fun applyFollowEntry(sessionId: String, record: SessionHistoryRecord) {
         for (envelope in expandRecords(listOf(record))) {
             handleSessionEvent(sessionId, envelope)
+            sessionEventListener?.invoke(sessionId, envelope)
         }
     }
 
@@ -3242,7 +3361,7 @@ class SessionStore(
                     _subagents.value = r.value.entries
                 }
             }
-            is RpcResult.Err -> if (r.error.code != CAPABILITY_UNAVAILABLE) setConnectionError(r.error.message)
+            is RpcResult.Err -> if (r.error.code != CAPABILITY_UNAVAILABLE) log("subagentList failed: ${r.error.message}")
         }
     }
 
@@ -3743,7 +3862,7 @@ class SessionStore(
             is RpcResult.Ok -> synchronized(lock) {
                 if (currentId == sessionId) _skills.value = r.value.skills
             }
-            is RpcResult.Err -> setConnectionError(r.error.message)
+            is RpcResult.Err -> log("loadSkills failed: ${r.error.message}")
         }
     }
 
@@ -3758,7 +3877,7 @@ class SessionStore(
                 }
                 if (currentId == sessionId) _models.value = r.value
             }
-            is RpcResult.Err -> setConnectionError(r.error.message)
+            is RpcResult.Err -> log("loadModels failed: ${r.error.message}")
         }
     }
 

@@ -12,10 +12,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
@@ -116,14 +118,14 @@ class LoopConfig(
     /** Jitter span bound: the actual sleep is uniform in [cap/2, cap] of the attempt cap. */
     val jitterCapMs: Long = 10_000L,
     /** How long a generation may take to open the mux socket before it is abandoned. */
-    val streamOpenTimeoutMs: Long = 3_000L,
+    val streamOpenTimeoutMs: Long = 8_000L,
     /**
      * How long the ready frame may take once the socket is open.
      *
      * Separate from [streamOpenTimeoutMs] because it covers a different failure: the socket is
      * established and the host is simply not answering, which the TCP layer will not report.
      */
-    val readyTimeoutMs: Long = 5_000L,
+    val readyTimeoutMs: Long = 8_000L,
     /** Injectable sleep used between generations. */
     val delay: suspend (Long) -> Unit = ::defaultSleep,
 )
@@ -170,11 +172,18 @@ class ConnectionLoop(
     @Volatile
     private var current: RemoteStreamMux? = null
 
+    private val nudgeChannel = Channel<Unit>(Channel.CONFLATED)
+
     /** Begin the loop. Idempotent. */
     fun start() {
         if (job != null) return
         val newJob = scope.launch { runLoop() }
         job = newJob
+    }
+
+    /** Wake the reconnect backoff sleep immediately (e.g. on foreground resume or network recovery). */
+    fun nudgeNow() {
+        nudgeChannel.trySend(Unit)
     }
 
     /** Stop the loop and tear down the mux. Idempotent. */
@@ -208,7 +217,19 @@ class ConnectionLoop(
                 }
             }
             if (!currentCoroutineContext().isActive) break
-            config.delay(nextBackoff(attempt))
+            // Drain any stale nudge received while connected, then wait for either backoff or a fresh nudge.
+            nudgeChannel.tryReceive()
+            val sleepMs = nextBackoff(attempt)
+            val sleepJob = scope.launch { config.delay(sleepMs) }
+            val nudged = try {
+                select<Boolean> {
+                    sleepJob.onJoin { false }
+                    nudgeChannel.onReceive { true }
+                }
+            } finally {
+                sleepJob.cancel()
+            }
+            if (nudged) attempt = 0
         }
     }
 

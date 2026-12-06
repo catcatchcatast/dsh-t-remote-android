@@ -13,7 +13,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * Built from the application context when the app process starts, before any activity exists, so
  * the count starts right. [onBecameVisible] runs on the main thread when the first activity starts.
  */
-class StartedActivities(context: Context, private val onBecameVisible: () -> Unit) {
+class StartedActivities(
+    context: Context,
+    private val onBecameVisible: () -> Unit,
+    private val onBecameHidden: () -> Unit = {},
+) {
     private val started = AtomicInteger()
 
     val visible: Boolean get() = started.get() > 0
@@ -27,7 +31,7 @@ class StartedActivities(context: Context, private val onBecameVisible: () -> Uni
 
                 override fun onActivityStopped(activity: Activity) {
                     // Never below zero, should a start have been missed.
-                    started.updateAndGet { (it - 1).coerceAtLeast(0) }
+                    if (started.updateAndGet { (it - 1).coerceAtLeast(0) } == 0) onBecameHidden()
                 }
 
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}

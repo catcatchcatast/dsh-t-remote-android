@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -52,6 +53,7 @@ class NotificationObserver @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val classifier = CompletionClassifier()
     private val seen = LinkedHashSet<String>()
+    private val recentCompletionAt = HashMap<String, Long>()
 
     @Volatile
     private var settings = AppSettings()
@@ -74,12 +76,33 @@ class NotificationObserver @Inject constructor(
         started = true
         notifications.ensureChannels()
         trackAppForeground()
+        store.bindSessionEventListener(::onSessionEvent)
+        store.bindRunningSeedListener(::onSessionsRunningSeed)
+        store.bindSessionIdleListener(::onSessionBecameIdle)
         scope.launch {
             hostsStore.settings.collect { settings = it }
         }
         scope.launch {
             connectionManager.eventFrames.collect { handleEventFrame(it) }
         }
+    }
+
+    /** Seeds already-running sessions discovered from `session/list` or `session/control` so their later completion notifies. */
+    fun onSessionsRunningSeed(runningIds: Set<String>) {
+        synchronized(seen) {
+            for (sid in runningIds) classifier.markSessionRunning(sid)
+        }
+    }
+
+    /** Fallback idle notification when `session/list` or `session/control` observes running -> idle across any peer. */
+    fun onSessionBecameIdle(sessionId: String) {
+        val event = synchronized(seen) {
+            classifier.classifyNotification(
+                "api-session/status",
+                listOf(JsonPrimitive(sessionId), JsonPrimitive(false)),
+            )
+        }
+        if (event != null) maybeNotify(event)
     }
 
     /**
@@ -112,11 +135,14 @@ class NotificationObserver @Inject constructor(
     private fun handleEventFrame(frame: RemoteEventFrame) {
         when (frame) {
             is RemoteEventFrame.Waterfall ->
-                classifier.classifyWaterfall(frame.event, frame.eventId, frame.agentId, frame.request)
-                    ?.let { maybeNotify(it) }
+                synchronized(seen) {
+                    classifier.classifyWaterfall(frame.event, frame.eventId, frame.agentId, frame.request)
+                }?.let { maybeNotify(it) }
 
             is RemoteEventFrame.Emit ->
-                classifier.classifyNotification(frame.event, frame.args)?.let { maybeNotify(it) }
+                synchronized(seen) {
+                    classifier.classifyNotification(frame.event, frame.args)
+                }?.let { maybeNotify(it) }
 
             // A withdrawn request needs no notification of its own; the prompt it belongs to is
             // retired by whoever is showing it. Ready never reaches here, and an unknown frame
@@ -137,9 +163,9 @@ class NotificationObserver @Inject constructor(
      */
     fun onSessionEvent(sessionId: String, envelope: SessionEventEnvelope) {
         when (envelope.type) {
-            "turn/start" -> classifier.markSessionRunning(sessionId)
+            "turn/start" -> synchronized(seen) { classifier.markSessionRunning(sessionId) }
             "turn/end", "goal/change" ->
-                classifier.classifyEvent(sessionId, envelope)?.let { maybeNotify(it) }
+                synchronized(seen) { classifier.classifyEvent(sessionId, envelope) }?.let { maybeNotify(it) }
         }
     }
 
@@ -203,6 +229,7 @@ class NotificationObserver @Inject constructor(
         }
 
         if (isDuplicate(event.dedupKey)) return
+        if (isCompletionCooldown(event)) return
 
         val rawText = spec.text ?: context.getString(R.string.notif_open)
         val hostLabel = PeerMeshIds.hostIdOf(event.sessionId)
@@ -251,8 +278,20 @@ class NotificationObserver @Inject constructor(
         }
     }
 
+    private fun isCompletionCooldown(event: CompletionEvent): Boolean {
+        if (event !is CompletionEvent.TurnComplete && event !is CompletionEvent.SessionIdle) return false
+        val now = System.currentTimeMillis()
+        synchronized(seen) {
+            val prev = recentCompletionAt[event.sessionId]
+            if (prev != null && now - prev < COMPLETION_COOLDOWN_MS) return true
+            recentCompletionAt[event.sessionId] = now
+            return false
+        }
+    }
+
     private companion object {
         const val MAX_DEDUP_KEYS = 1024
+        const val COMPLETION_COOLDOWN_MS = 15_000L
         const val CHANNEL_COMPLETIONS_OFFSET = 1000
         const val CHANNEL_ACTION_OFFSET = 2000
         const val CHANNEL_CONNECTION_OFFSET = 3000

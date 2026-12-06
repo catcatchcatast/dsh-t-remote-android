@@ -164,6 +164,11 @@ fun ChatConnectionBanners(
         )
     }
     AnimatedPresence(Unit.takeIf { reconnecting }) {
-        ConnectionBanner(stringResource(Res.string.common_reconnecting), warning = true)
+        ConnectionBanner(
+            message = stringResource(Res.string.common_reconnecting),
+            warning = true,
+            actionLabel = stringResource(Res.string.common_retry),
+            onAction = onRetry,
+        )
     }
 }

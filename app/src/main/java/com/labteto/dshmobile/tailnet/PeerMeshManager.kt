@@ -47,6 +47,8 @@ class PeerMeshManager @Inject constructor(
     private val activeMuxRef = AtomicReference<PeerMeshMuxSocket?>(null)
     @Volatile
     private var liveActiveHostProvider: (() -> String?)? = null
+    @Volatile
+    private var backgroundMode: Boolean = false
 
     private val _peers = MutableStateFlow(loadPeers())
     val peers: StateFlow<List<PeerEndpoint>> = _peers.asStateFlow()
@@ -62,6 +64,11 @@ class PeerMeshManager @Inject constructor(
 
     private val _peerOfflineEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val peerOfflineEvents: SharedFlow<String> = _peerOfflineEvents.asSharedFlow()
+
+    fun setBackgroundMode(background: Boolean) {
+        backgroundMode = background
+        activeMuxRef.get()?.setBackgroundMode(background)
+    }
 
     fun nudgeOfflinePeers() {
         activeMuxRef.get()?.nudgeOfflinePeers()
@@ -333,6 +340,7 @@ class PeerMeshManager @Inject constructor(
             },
             activeHostProvider = { currentActiveHostId() },
         )
+        mux.setBackgroundMode(backgroundMode)
         activeMuxRef.set(mux)
         return mux
     }

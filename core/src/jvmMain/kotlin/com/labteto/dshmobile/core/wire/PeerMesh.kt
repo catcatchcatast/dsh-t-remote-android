@@ -90,10 +90,19 @@ class PeerMeshRpcTransport(
             ?: peerOrder.firstOrNull()
             ?: throw RpcTransportException(0, "No peer hosts configured")
 
-    private fun resolveContextualPeer(explicitHostId: String?): PeerEndpoint {
+    private suspend fun awaitConnectingPeer(peer: PeerEndpoint) {
+        if (peerStateCheck(peer.id) != PeerConnectionState.CONNECTING) return
+        val deadline = System.currentTimeMillis() + CONNECTING_WAIT_MS
+        while (peerStateCheck(peer.id) == PeerConnectionState.CONNECTING && System.currentTimeMillis() < deadline) {
+            delay(100L)
+        }
+    }
+
+    private suspend fun resolveContextualPeer(explicitHostId: String?): PeerEndpoint {
         if (!explicitHostId.isNullOrBlank()) {
             val peer = peerOrder.firstOrNull { it.id == explicitHostId }
                 ?: throw RpcTransportException(502, "Unknown remote host: $explicitHostId")
+            awaitConnectingPeer(peer)
             if (peerStateCheck(peer.id) == PeerConnectionState.OFFLINE) {
                 throw RpcTransportException(503, "${peer.label} 已离线")
             }
@@ -103,6 +112,7 @@ class PeerMeshRpcTransport(
         if (!activeId.isNullOrBlank()) {
             val activePeer = peerOrder.firstOrNull { it.id == activeId }
             if (activePeer != null) {
+                awaitConnectingPeer(activePeer)
                 if (peerStateCheck(activePeer.id) == PeerConnectionState.OFFLINE) {
                     throw RpcTransportException(503, "${activePeer.label} 已离线")
                 }
@@ -158,7 +168,7 @@ class PeerMeshRpcTransport(
             body
         }
 
-        val resp = transport.post(path, outboundBody)
+        val resp = postWithTransientRetry(path, targetPeer, transport, outboundBody)
         if (isEventResult && !taggedEventId.isNullOrBlank()) {
             onEventResultSent(targetPeer.id, taggedEventId)
         }
@@ -445,6 +455,29 @@ class PeerMeshRpcTransport(
         return peer to "$basePath?${rewrittenParams.joinToString("&")}"
     }
 
+    private suspend fun postWithTransientRetry(
+        path: String,
+        peer: PeerEndpoint,
+        transport: RpcTransport,
+        outboundBody: String,
+    ): RpcHttpResponse {
+        val retryable = path in IDEMPOTENT_READ_PATHS
+        try {
+            return transport.post(path, outboundBody)
+        } catch (err: Throwable) {
+            if (!retryable || !isTransientRpcFailure(err)) throw err
+            delay(TRANSIENT_RETRY_DELAY_MS)
+            awaitConnectingPeer(peer)
+            return transport.post(path, outboundBody)
+        }
+    }
+
+    private fun isTransientRpcFailure(err: Throwable): Boolean = when (err) {
+        is RpcTransportException -> err.status in setOf(0, 502, 503, 504)
+        is java.io.IOException -> true
+        else -> false
+    }
+
     private fun rewriteClientId(element: JsonElement, realClientId: String): JsonElement = when (element) {
         is JsonObject -> JsonObject(
             element.mapValues { (k, v) ->
@@ -455,6 +488,23 @@ class PeerMeshRpcTransport(
         )
         is JsonArray -> JsonArray(element.map { rewriteClientId(it, realClientId) })
         else -> element
+    }
+
+    private companion object {
+        const val CONNECTING_WAIT_MS = 2_500L
+        const val TRANSIENT_RETRY_DELAY_MS = 400L
+        val IDEMPOTENT_READ_PATHS = setOf(
+            "/api/session/list",
+            "/api/session/history",
+            "/api/session/modelCatalog",
+            "/api/session/search",
+            "/api/skills/list",
+            "/api/commands/list",
+            "/api/agentPresets/list",
+            "/api/permissions/catalog",
+            "/api/subagents/list",
+            "/api/workspace/files",
+        )
     }
 }
 
@@ -484,6 +534,17 @@ class PeerMeshMuxSocket(
     private val announcedOpen = AtomicBoolean(false)
     private val emittedReady = AtomicBoolean(false)
     private val nextPeerStreamId = AtomicLong(1L)
+    @Volatile
+    private var backgroundMode: Boolean = false
+
+    /** Switches reconnect backoff between snappy foreground recovery and low-battery background intervals. */
+    fun setBackgroundMode(background: Boolean) {
+        val prev = backgroundMode
+        backgroundMode = background
+        if (prev && !background) {
+            nudgeOfflinePeers()
+        }
+    }
 
     private val peerStates = ConcurrentHashMap<String, PeerConnectionState>()
     private val peerSockets = ConcurrentHashMap<String, MuxSocket>()
@@ -655,9 +716,27 @@ class PeerMeshMuxSocket(
     private fun schedulePeerReconnect(peer: PeerEndpoint, nextAttempt: Int) {
         peerReconnectJobs.remove(peer.id)?.cancel()
         if (closed.get()) return
-        val backoffMs = (2_000L shl (nextAttempt - 1).coerceAtMost(3)).coerceAtMost(15_000L)
+        val baseMs = if (backgroundMode) {
+            when (nextAttempt) {
+                1 -> 3_000L
+                2 -> 8_000L
+                3 -> 20_000L
+                else -> 45_000L
+            }
+        } else {
+            when (nextAttempt) {
+                1 -> 350L
+                2 -> 750L
+                3 -> 1_500L
+                4 -> 3_000L
+                5 -> 6_000L
+                else -> 10_000L
+            }
+        }
+        val jitter = ((baseMs * 0.2).toLong()).coerceAtLeast(50L)
+        val backoffMs = baseMs + kotlin.random.Random.nextLong(-jitter / 2, jitter + 1)
         peerReconnectJobs[peer.id] = scope.launch {
-            delay(backoffMs)
+            delay(backoffMs.coerceAtLeast(250L))
             if (closed.get()) return@launch
             updatePeerState(peer.id, PeerConnectionState.CONNECTING)
             connectPeer(peer, nextAttempt)
