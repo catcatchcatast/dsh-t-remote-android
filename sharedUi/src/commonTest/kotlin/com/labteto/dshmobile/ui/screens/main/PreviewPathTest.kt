@@ -25,6 +25,7 @@ class PreviewPathTest {
     fun `a file URI opens as its decoded path`() {
         assertEquals("C:/Users/demo/my notes.md", previewPath("file:///C:/Users/demo/my%20notes.md"))
         assertEquals("D:/project/双目成像/截图 1.png", previewPath("file:///D:/project/双目成像/截图 1.png#L10-L20"))
+        assertEquals("D:/project/双目成像/截图 1.png", previewPath("file:///D%3A/project/%E5%8F%8C%E7%9B%AE%E6%88%90%E5%83%8F/%E6%88%AA%E5%9B%BE%201.png"))
         assertEquals("D:/Honor/实体.JPG", previewPath("file://localhost/D:/Honor/%E5%AE%9E%E4%BD%93.JPG"))
         assertEquals("/home/user/pic.png", previewPath("file:///home/user/pic.png"))
     }

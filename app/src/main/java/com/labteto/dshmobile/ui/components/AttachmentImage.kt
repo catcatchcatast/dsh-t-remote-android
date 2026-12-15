@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.labteto.dshmobile.R
+import com.labteto.dshmobile.connection.ConnectionPhase
 import com.labteto.dshmobile.core.wire.RpcResult
 import com.labteto.dshmobile.core.wire.dto.ImageAttachmentRef
 import com.labteto.dshmobile.ui.media.AttachmentImageState
@@ -58,6 +59,7 @@ import com.labteto.dshmobile.ui.theme.DsShapes
 import com.labteto.dshmobile.ui.theme.DsTheme
 import com.labteto.dshmobile.ui.theme.DsType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** [AttachmentImage] as the shared tool cards ask for it ([LocalAttachmentImage]); AppRoot provides it. */
@@ -159,6 +161,7 @@ fun WorkspaceInlineImage(
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val targetWidthPx = remember(screenWidthDp) { with(density) { screenWidthDp.dp.roundToPx() }.coerceAtLeast(360) }
     val sessionId by store.currentSessionId.collectAsStateWithLifecycle()
+    val connection by store.connectionState.collectAsStateWithLifecycle()
     val owner = LocalAttachmentScope.current ?: (store.activeHostKey.orEmpty() to sessionId.orEmpty())
     val cacheKey = remember(owner, path, targetWidthPx) { "wsimg|${owner.first}|${owner.second}|$path@$targetWidthPx" }
 
@@ -169,30 +172,51 @@ fun WorkspaceInlineImage(
     }
     var zoomed by remember(cacheKey) { mutableStateOf(false) }
 
-    LaunchedEffect(cacheKey) {
-        if (state !is AttachmentImageState.Loading) return@LaunchedEffect
+    LaunchedEffect(cacheKey, connection.phase) {
+        if (state is AttachmentImageState.Ready) return@LaunchedEffect
+        cache.get(cacheKey)?.let {
+            state = AttachmentImageState.Ready(it)
+            return@LaunchedEffect
+        }
         val sid = owner.second
         val host = owner.first
-        if (sid.isBlank() || host.isBlank()) {
-            state = AttachmentImageState.Failed
-            return@LaunchedEffect
-        }
+        if (sid.isBlank() || host.isBlank()) return@LaunchedEffect
         val api = store.apiForHost(host)
         if (api == null) {
-            state = AttachmentImageState.Failed
+            if (state !is AttachmentImageState.Loading) state = AttachmentImageState.Loading
             return@LaunchedEffect
         }
-        val stat = api.workspaceFileStat(sid, path)
-        if (stat is RpcResult.Ok && (stat.value.bytes ?: 0L) > MAX_INLINE_WORKSPACE_IMAGE_BYTES) {
-            state = AttachmentImageState.Failed
-            return@LaunchedEffect
-        }
-        val bytes = when (val r = api.workspaceFileReadBytes(sid, path)) {
-            is RpcResult.Ok -> r.value.data
-            is RpcResult.Err -> null
+        if (state !is AttachmentImageState.Loading) state = AttachmentImageState.Loading
+        var bytes: ByteArray? = null
+        var permanentFailure = false
+        for (attempt in 0..1) {
+            val stat = api.workspaceFileStat(sid, path)
+            if (stat is RpcResult.Ok && (stat.value.bytes ?: 0L) > MAX_INLINE_WORKSPACE_IMAGE_BYTES) {
+                permanentFailure = true
+                break
+            }
+            if (stat is RpcResult.Err && stat.error.code == "workspace-file/not-found") {
+                permanentFailure = true
+                break
+            }
+            when (val r = api.workspaceFileReadBytes(sid, path)) {
+                is RpcResult.Ok -> {
+                    bytes = r.value.data
+                    break
+                }
+                is RpcResult.Err -> {
+                    if (r.error.code == "workspace-file/not-found") {
+                        permanentFailure = true
+                        break
+                    }
+                    if (attempt == 0) delay(1_200L)
+                }
+            }
         }
         if (bytes == null || bytes.isEmpty()) {
-            state = AttachmentImageState.Failed
+            if (permanentFailure || connection.phase == ConnectionPhase.CONNECTED) {
+                state = AttachmentImageState.Failed
+            }
             return@LaunchedEffect
         }
         val decoded = withContext(Dispatchers.Default) {

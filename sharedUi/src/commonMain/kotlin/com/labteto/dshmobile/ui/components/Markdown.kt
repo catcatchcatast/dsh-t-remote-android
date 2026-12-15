@@ -146,7 +146,7 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier, streamingCaret: Bo
                         3 -> DsType.mdH3
                         else -> DsType.mdH4
                     }
-                    InlineMarkdown(block.text, style.copy(color = colors.labelPrimary), Modifier.padding(top = 10.dp))
+                    ParagraphWithImages(block.text, style.copy(color = colors.labelPrimary), Modifier.padding(top = 10.dp))
                 }
                 // A paragraph's line breaks are kept, as the web client keeps them: a model that
                 // lists one file per line meant one file per line, and joining with a space made
@@ -782,7 +782,7 @@ private fun MdListBlock(block: RenderBlock.ListRun) {
                 } else {
                     DsType.mdBody.copy(color = colors.labelPrimary)
                 }
-                InlineMarkdown(item.text, style, Modifier.weight(1f))
+                ParagraphWithImages(item.text, style, Modifier.weight(1f))
             }
         }
     }
@@ -894,7 +894,7 @@ private fun TableCell(
             fontWeight = if (header) FontWeight.Medium else FontWeight.Normal,
             textAlign = textAlign,
         )
-        InlineMarkdown(text, style, Modifier.fillMaxWidth())
+        ParagraphWithImages(text, style, Modifier.fillMaxWidth())
     }
 }
 
@@ -912,7 +912,7 @@ private fun MdBlockquote(block: MdBlock.Blockquote) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             block.lines.forEach { line ->
-                InlineMarkdown(line, DsType.mdSmall.copy(color = colors.labelTertiary), Modifier.fillMaxWidth())
+                ParagraphWithImages(line, DsType.mdSmall.copy(color = colors.labelTertiary), Modifier.fillMaxWidth())
             }
         }
     }
