@@ -250,6 +250,16 @@ fun SessionDrawer(
     var searchOpen by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf(DrawerFilter.All) }
     var selectedHostId by remember { mutableStateOf<String?>(null) }
+    // If the user selects a specific host tab whose sessions are missing (e.g. initial fan-out missed
+    // a large host over mobile Tailnet), trigger a targeted single-host fetch immediately.
+    LaunchedEffect(selectedHostId, connection.phase) {
+        val targetHost = selectedHostId ?: return@LaunchedEffect
+        if (connection.phase != ConnectionPhase.CONNECTED) return@LaunchedEffect
+        val hasRows = sessions.any { com.labteto.dshmobile.core.wire.PeerMeshIds.hostIdOf(it.sessionId) == targetHost }
+        if (!hasRows) {
+            store.refreshSessionsForHost(targetHost)
+        }
+    }
     val orderedHosts = remember(hostBadges) { orderedHostBadges(hostBadges) }
     val hostTabs = remember(orderedHosts) {
         buildList {

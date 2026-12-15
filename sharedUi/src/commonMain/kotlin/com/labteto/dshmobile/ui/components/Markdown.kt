@@ -98,6 +98,12 @@ val LocalWebLinkOpener = staticCompositionLocalOf<((String) -> Unit)?> { null }
 val LocalFolderOpener = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
 /**
+ * Platform renderer for an inline Markdown image referencing a host/workspace file path
+ * (`![alt](D:/.../pic.png)` or `![alt](file:///...)`). When null, falls back to a tappable pill.
+ */
+val LocalWorkspaceImage = staticCompositionLocalOf<(@Composable (path: String, alt: String, onOpenFile: () -> Unit) -> Unit)?> { null }
+
+/**
  * Whether a workspace reference names a folder.
  *
  * A trailing slash says so outright. A model often omits it, so a last segment with no extension
@@ -145,10 +151,10 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier, streamingCaret: Bo
                 // A paragraph's line breaks are kept, as the web client keeps them: a model that
                 // lists one file per line meant one file per line, and joining with a space made
                 // `README.md src` out of two separate names.
-                is MdBlock.Paragraph -> InlineMarkdown(
-                    block.lines.joinToString("\n"),
-                    DsType.mdBody.copy(color = colors.labelPrimary),
-                    Modifier.fillMaxWidth(),
+                is MdBlock.Paragraph -> ParagraphWithImages(
+                    text = block.lines.joinToString("\n"),
+                    style = DsType.mdBody.copy(color = colors.labelPrimary),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                                 is MdBlock.Blockquote -> MdBlockquote(block)
                 is MdBlock.Code -> CodeBlock(block.lang, block.code)
@@ -303,6 +309,41 @@ private sealed interface InlineSegment {
     data class Italic(val text: String) : InlineSegment
     data class Code(val text: String) : InlineSegment
     data class Link(val text: String, val url: String) : InlineSegment
+    data class Image(val alt: String, val url: String) : InlineSegment
+}
+
+/**
+ * Finds the matching closing `)` for a Markdown link/image destination starting at [openParen],
+ * respecting `<angle-bracketed destinations>` and balanced nested `()` inside filenames/URLs.
+ */
+private fun findMarkdownDestEnd(text: String, openParen: Int): Int {
+    var i = openParen + 1
+    while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+    val inAngle = i < text.length && text[i] == '<'
+    var angleClosed = false
+    var depth = 1
+    while (i < text.length) {
+        val ch = text[i]
+        if (ch == '\n' || ch == '\r') return -1
+        if (ch == '\\' && i + 1 < text.length) {
+            i += 2
+            continue
+        }
+        if (inAngle && !angleClosed) {
+            if (ch == '>') angleClosed = true
+            i++
+            continue
+        }
+        when (ch) {
+            '(' -> depth++
+            ')' -> {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+        i++
+    }
+    return -1
 }
 
 private fun parseInlineSegments(text: String): List<InlineSegment> {
@@ -347,10 +388,25 @@ private fun parseInlineSegments(text: String): List<InlineSegment> {
                     sb.append(text[i]); i++
                 }
             }
+            text.startsWith("![", i) -> {
+                val close = text.indexOf("](", i + 2)
+                if (close != -1) {
+                    val end = findMarkdownDestEnd(text, close + 1)
+                    if (end != -1) {
+                        flush()
+                        segments += InlineSegment.Image(text.substring(i + 2, close), text.substring(close + 2, end))
+                        i = end + 1
+                    } else {
+                        sb.append(text[i]); i++
+                    }
+                } else {
+                    sb.append(text[i]); i++
+                }
+            }
             text.startsWith("[", i) -> {
                 val close = text.indexOf("](", i + 1)
                 if (close != -1) {
-                    val end = text.indexOf(')', close + 2)
+                    val end = findMarkdownDestEnd(text, close + 1)
                     if (end != -1) {
                         flush()
                         segments += InlineSegment.Link(text.substring(i + 1, close), text.substring(close + 2, end))
@@ -369,6 +425,96 @@ private fun parseInlineSegments(text: String): List<InlineSegment> {
     }
     flush()
     return segments
+}
+
+private sealed interface ParagraphPart {
+    data class TextRun(val text: String) : ParagraphPart
+    data class ImageItem(val alt: String, val url: String) : ParagraphPart
+}
+
+/** Splits a paragraph containing `![alt](url)` images into alternating text runs and image blocks. */
+private fun splitParagraphParts(text: String): List<ParagraphPart> {
+    if ("![" !in text) return listOf(ParagraphPart.TextRun(text))
+    val parts = mutableListOf<ParagraphPart>()
+    val buf = StringBuilder()
+    var i = 0
+    fun flushText() {
+        val trimmed = buf.toString().trim('\n', '\r')
+        if (trimmed.isNotEmpty()) parts += ParagraphPart.TextRun(trimmed)
+        buf.clear()
+    }
+    while (i < text.length) {
+        if (text[i] == '`') {
+            val end = text.indexOf('`', i + 1)
+            if (end != -1) {
+                buf.append(text, i, end + 1)
+                i = end + 1
+                continue
+            }
+        }
+        if (text.startsWith("![", i)) {
+            val close = text.indexOf("](", i + 2)
+            if (close != -1) {
+                val end = findMarkdownDestEnd(text, close + 1)
+                if (end != -1) {
+                    flushText()
+                    parts += ParagraphPart.ImageItem(
+                        alt = text.substring(i + 2, close),
+                        url = text.substring(close + 2, end),
+                    )
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        buf.append(text[i])
+        i++
+    }
+    flushText()
+    return parts
+}
+
+@Composable
+private fun ParagraphWithImages(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val parts = remember(text) { splitParagraphParts(text) }
+    if (parts.size == 1 && parts[0] is ParagraphPart.TextRun) {
+        InlineMarkdown((parts[0] as ParagraphPart.TextRun).text, style, modifier)
+        return
+    }
+    val openFile = LocalFileOpener.current
+    val uriHandler = LocalUriHandler.current
+    val workspaceImage = LocalWorkspaceImage.current
+    val colors = DsTheme.colors
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        parts.forEach { part ->
+            when (part) {
+                is ParagraphPart.TextRun -> InlineMarkdown(part.text, style, Modifier.fillMaxWidth())
+                is ParagraphPart.ImageItem -> {
+                    val httpUrl = safeHttpUrl(part.url)
+                    val path = if (httpUrl == null) com.labteto.dshmobile.ui.screens.main.previewPath(part.url) else null
+                    val label = part.alt.ifBlank { path?.substringAfterLast('/')?.substringAfterLast('\\') ?: part.url }
+                    when {
+                        path != null && workspaceImage != null -> workspaceImage(path, label) { openFile(path) }
+                        path != null -> FilePill(path = path, label = label, style = style)
+                        httpUrl != null -> Row(
+                            Modifier
+                                .clip(DsShapes.chip)
+                                .background(colors.inlineCode)
+                                .border(1.dp, colors.borderL1, DsShapes.chip)
+                                .clickable(role = Role.Button) { runCatching { uriHandler.openUri(httpUrl) } }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(FeatherIcons.Image, null, Modifier.size(14.dp), tint = colors.accent)
+                            Text(label, style = style.copy(color = colors.accent), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        else -> InlineMarkdown(label, style, Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Renders one line of markdown with bold/italic/code/link spans. */
@@ -491,6 +637,19 @@ private fun buildInlineContent(
                 }
                 builder.pop()
             }
+            is InlineSegment.Image -> {
+                val path = if (safeHttpUrl(segment.url) == null) com.labteto.dshmobile.ui.screens.main.previewPath(segment.url) else null
+                val label = segment.alt.ifBlank { path?.substringAfterLast('/')?.substringAfterLast('\\') ?: segment.url }
+                builder.pushStringAnnotation("url", segment.url)
+                if (path != null) {
+                    builder.pushStringAnnotation("path", path)
+                    builder.appendInlineContent(filePillId(pills++), label)
+                    builder.pop()
+                } else {
+                    builder.withStyle(SpanStyle(color = colors.accent)) { append(label) }
+                }
+                builder.pop()
+            }
         }
     }
     return builder.toAnnotatedString()
@@ -527,11 +686,19 @@ private fun openWorkspaceReference(path: String, openFile: (String) -> Unit, ope
     if (isFolderReference(path) && openFolder != null) openFolder(path) else openFile(path)
 }
 
-/** A workspace path drawn as a pill: file or folder icon, then the path, on a bordered block. */
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "heic", "heif", "avif", "ico")
+
+private fun isImagePath(path: String): Boolean {
+    val ext = path.substringAfterLast('/', path).substringAfterLast('\\').substringAfterLast('.', "").lowercase()
+    return ext in IMAGE_EXTENSIONS
+}
+
+/** A workspace path drawn as a pill: file, image or folder icon, then the path, on a bordered block. */
 @Composable
 private fun FilePill(path: String, label: String, style: TextStyle) {
     val colors = DsTheme.colors
     val folder = isFolderReference(path)
+    val image = !folder && isImagePath(path)
     val openFile = LocalFileOpener.current
     val openFolder = LocalFolderOpener.current
     Row(
@@ -545,10 +712,14 @@ private fun FilePill(path: String, label: String, style: TextStyle) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
-            if (folder) FeatherIcons.Folder else FeatherIcons.FileText,
+            when {
+                folder -> FeatherIcons.Folder
+                image -> FeatherIcons.Image
+                else -> FeatherIcons.FileText
+            },
             null,
             Modifier.size(13.dp),
-            tint = if (folder) colors.accent else colors.labelSecondary,
+            tint = if (folder || image) colors.accent else colors.labelSecondary,
         )
         Text(
             label,

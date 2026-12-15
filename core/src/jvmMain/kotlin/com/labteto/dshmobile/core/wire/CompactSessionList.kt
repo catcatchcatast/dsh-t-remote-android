@@ -1,6 +1,5 @@
 package com.labteto.dshmobile.core.wire
 
-import com.google.gson.JsonParser
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
@@ -10,6 +9,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonUnquotedLiteral
 
 // These projections are consumed by Android list rows and session API clients. Other projections
 // can contain large snapshots that are used by the desktop, but not by these mobile surfaces.
@@ -103,5 +104,34 @@ private inline fun JsonReader.objectFields(
     return JsonObject(fields)
 }
 
-private fun JsonReader.value(): JsonElement =
-    kotlinx.serialization.json.Json.parseToJsonElement(JsonParser.parseReader(this).toString())
+/** Direct single-pass conversion from Gson [JsonReader] to [JsonElement] (avoids re-serializing & re-parsing). */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+private fun JsonReader.value(): JsonElement = when (peek()) {
+    JsonToken.STRING -> JsonPrimitive(nextString())
+    JsonToken.NUMBER -> {
+        val raw = nextString()
+        raw.toLongOrNull()?.let(::JsonPrimitive)
+            ?: raw.toDoubleOrNull()?.let(::JsonPrimitive)
+            ?: JsonUnquotedLiteral(raw)
+    }
+    JsonToken.BOOLEAN -> JsonPrimitive(nextBoolean())
+    JsonToken.NULL -> {
+        nextNull()
+        JsonNull
+    }
+    JsonToken.BEGIN_ARRAY -> {
+        val items = mutableListOf<JsonElement>()
+        beginArray()
+        while (hasNext()) items += value()
+        endArray()
+        JsonArray(items)
+    }
+    JsonToken.BEGIN_OBJECT -> {
+        val fields = linkedMapOf<String, JsonElement>()
+        beginObject()
+        while (hasNext()) fields[nextName()] = value()
+        endObject()
+        JsonObject(fields)
+    }
+    else -> throw IOException("Unexpected JSON token: ${peek()}")
+}

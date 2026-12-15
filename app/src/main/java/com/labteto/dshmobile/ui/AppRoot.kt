@@ -54,7 +54,9 @@ import com.labteto.dshmobile.termux.TermuxPaths
 import com.labteto.dshmobile.ui.components.AndroidHapticPlatform
 import com.labteto.dshmobile.ui.components.DsButton
 import com.labteto.dshmobile.ui.components.LocalAttachmentImage
+import com.labteto.dshmobile.ui.components.LocalWorkspaceImage
 import com.labteto.dshmobile.ui.components.TranscriptAttachmentImage
+import com.labteto.dshmobile.ui.components.TranscriptWorkspaceImage
 import com.labteto.dshmobile.ui.screens.main.LocalReasoningContent
 import com.labteto.dshmobile.ui.screens.main.TranscriptReasoningContent
 import com.labteto.dshmobile.ui.components.DsButtonVariant
@@ -135,6 +137,7 @@ fun AppRoot(viewModel: AppViewModel = hiltViewModel()) {
     CompositionLocalProvider(
         LocalSessionStore provides sessionStore,
         LocalAttachmentImage provides TranscriptAttachmentImage,
+        LocalWorkspaceImage provides TranscriptWorkspaceImage,
         LocalReasoningContent provides TranscriptReasoningContent,
         com.labteto.dshmobile.ui.theme.LocalDrawerCompactDensity provides settings.drawerCompactDensity,
     ) {

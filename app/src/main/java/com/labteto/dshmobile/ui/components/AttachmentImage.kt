@@ -2,8 +2,10 @@ package com.labteto.dshmobile.ui.components
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import com.labteto.dshmobile.ui.components.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -11,12 +13,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,21 +39,34 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.labteto.dshmobile.R
+import com.labteto.dshmobile.core.wire.RpcResult
 import com.labteto.dshmobile.core.wire.dto.ImageAttachmentRef
 import com.labteto.dshmobile.ui.media.AttachmentImageState
+import com.labteto.dshmobile.ui.media.LocalAttachmentScope
 import com.labteto.dshmobile.ui.media.aspectRatioOf
 import com.labteto.dshmobile.ui.media.rememberAttachmentCache
 import com.labteto.dshmobile.ui.media.rememberAttachmentImage
 import com.labteto.dshmobile.ui.LocalSessionStore
+import com.labteto.dshmobile.ui.screens.main.preview.DecodedImage
+import com.labteto.dshmobile.ui.screens.main.preview.decodeImage
 import com.labteto.dshmobile.ui.theme.DsShapes
 import com.labteto.dshmobile.ui.theme.DsTheme
 import com.labteto.dshmobile.ui.theme.DsType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** [AttachmentImage] as the shared tool cards ask for it ([LocalAttachmentImage]); AppRoot provides it. */
 val TranscriptAttachmentImage: @Composable (ImageAttachmentRef, String?) -> Unit =
     { ref, contentDescription -> AttachmentImage(ref = ref, contentDescription = contentDescription) }
+
+/** [WorkspaceInlineImage] as the shared Markdown renderer asks for it ([LocalWorkspaceImage]); AppRoot provides it. */
+val TranscriptWorkspaceImage: @Composable (String, String, () -> Unit) -> Unit =
+    { path, alt, onOpenFile -> WorkspaceInlineImage(path = path, alt = alt, onOpenFile = onOpenFile) }
 
 /**
  * One raster attachment in the transcript: a placeholder holding the reference's own aspect ratio
@@ -117,15 +136,169 @@ fun AttachmentImage(
     if (zoomed && ready != null) ImageViewer(ready.image, contentDescription) { zoomed = false }
 }
 
+private const val MAX_INLINE_WORKSPACE_IMAGE_BYTES = 16L * 1024L * 1024L
+
+/**
+ * Renders a Markdown image referencing a host/workspace file (`![alt](D:/.../pic.png)` or `file:///...`)
+ * directly inside the chat transcript using `workspaceFiles/readBytes` and the shared [AttachmentCache].
+ * Tapping opens a pinch-zoom full-screen viewer; if the file cannot be read or decoded, falls back
+ * to a tappable image chip that opens the workspace Preview tab.
+ */
+@Composable
+fun WorkspaceInlineImage(
+    path: String,
+    alt: String,
+    onOpenFile: () -> Unit,
+    modifier: Modifier = Modifier,
+    maxHeight: Int = 260,
+) {
+    val colors = DsTheme.colors
+    val store = LocalSessionStore.current
+    val cache = rememberAttachmentCache()
+    val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val targetWidthPx = remember(screenWidthDp) { with(density) { screenWidthDp.dp.roundToPx() }.coerceAtLeast(360) }
+    val sessionId by store.currentSessionId.collectAsStateWithLifecycle()
+    val owner = LocalAttachmentScope.current ?: (store.activeHostKey.orEmpty() to sessionId.orEmpty())
+    val cacheKey = remember(owner, path, targetWidthPx) { "wsimg|${owner.first}|${owner.second}|$path@$targetWidthPx" }
+
+    var state by remember(cacheKey) {
+        mutableStateOf<AttachmentImageState>(
+            cache.get(cacheKey)?.let(AttachmentImageState::Ready) ?: AttachmentImageState.Loading,
+        )
+    }
+    var zoomed by remember(cacheKey) { mutableStateOf(false) }
+
+    LaunchedEffect(cacheKey) {
+        if (state !is AttachmentImageState.Loading) return@LaunchedEffect
+        val sid = owner.second
+        val host = owner.first
+        if (sid.isBlank() || host.isBlank()) {
+            state = AttachmentImageState.Failed
+            return@LaunchedEffect
+        }
+        val api = store.apiForHost(host)
+        if (api == null) {
+            state = AttachmentImageState.Failed
+            return@LaunchedEffect
+        }
+        val stat = api.workspaceFileStat(sid, path)
+        if (stat is RpcResult.Ok && (stat.value.bytes ?: 0L) > MAX_INLINE_WORKSPACE_IMAGE_BYTES) {
+            state = AttachmentImageState.Failed
+            return@LaunchedEffect
+        }
+        val bytes = when (val r = api.workspaceFileReadBytes(sid, path)) {
+            is RpcResult.Ok -> r.value.data
+            is RpcResult.Err -> null
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            state = AttachmentImageState.Failed
+            return@LaunchedEffect
+        }
+        val decoded = withContext(Dispatchers.Default) {
+            when (val img = decodeImage(bytes, maxEdge = targetWidthPx * 2)) {
+                is DecodedImage.Still -> img.bitmap
+                else -> null
+            }
+        }
+        if (decoded == null) {
+            state = AttachmentImageState.Failed
+            return@LaunchedEffect
+        }
+        cache.put(cacheKey, decoded)
+        state = AttachmentImageState.Ready(decoded)
+    }
+
+    when (val current = state) {
+        AttachmentImageState.Loading -> Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .clip(DsShapes.block)
+                .background(colors.bgModulePlatform)
+                .skeleton(base = colors.bgModulePlatform, highlight = colors.hover),
+        )
+        AttachmentImageState.Failed -> Row(
+            modifier = modifier
+                .clip(DsShapes.chip)
+                .background(colors.inlineCode)
+                .border(1.dp, colors.borderL1, DsShapes.chip)
+                .clickable(role = Role.Button) { onOpenFile() }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(FeatherIcons.Image, null, Modifier.size(14.dp), tint = colors.accent)
+            Text(
+                text = alt.ifBlank { path.substringAfterLast('/').substringAfterLast('\\') },
+                style = DsType.caption11,
+                color = colors.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        is AttachmentImageState.Ready -> Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight.dp)
+                    .clip(DsShapes.block)
+                    .background(colors.bgModulePlatform)
+                    .border(1.dp, colors.borderL1, DsShapes.block)
+                    .clickable(role = Role.Image) { zoomed = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    bitmap = current.image,
+                    contentDescription = alt.ifBlank { stringResource(R.string.chat_image_open) },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+
+    val ready = state as? AttachmentImageState.Ready
+    if (zoomed && ready != null) {
+        ImageViewer(
+            bitmap = ready.image,
+            title = alt.ifBlank { path },
+            onOpenInPreview = {
+                zoomed = false
+                onOpenFile()
+            },
+            onClose = { zoomed = false },
+        )
+    }
+}
+
 /** Full-screen image: a fixed close bar above it, bounded pinch zoom and drag pan. */
 @Composable
-private fun ImageViewer(bitmap: ImageBitmap, title: String?, onClose: () -> Unit) {
+private fun ImageViewer(
+    bitmap: ImageBitmap,
+    title: String?,
+    onOpenInPreview: (() -> Unit)? = null,
+    onClose: () -> Unit,
+) {
     var scale by remember(bitmap) { mutableFloatStateOf(1f) }
     var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
     val colors = DsTheme.colors
     DsFullScreenDialog(onDismissRequest = onClose) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title.orEmpty(), Modifier.weight(1f).padding(8.dp), style = DsType.caption11, color = colors.labelTertiary)
+            Text(
+                title.orEmpty(),
+                Modifier.weight(1f).padding(8.dp),
+                style = DsType.caption11,
+                color = colors.labelTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onOpenInPreview != null) {
+                DsIconButton(FeatherIcons.ExternalLink, stringResource(R.string.chat_image_open), onOpenInPreview)
+            }
             DsIconButton(Icons.Filled.Close, stringResource(R.string.common_close), onClose)
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clip(DsShapes.block), contentAlignment = Alignment.Center) {

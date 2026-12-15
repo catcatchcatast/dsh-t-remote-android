@@ -66,7 +66,7 @@ class PeerMeshRpcTransport(
         if (peerOnlineCheck(id)) PeerConnectionState.CONNECTED else PeerConnectionState.OFFLINE
     },
     private val activeHostProvider: () -> String? = { null },
-    private val perPeerFanOutTimeoutMs: Long = 4_000L,
+    private val perPeerFanOutTimeoutMs: Long = 15_000L,
     private val onEventResultSent: (hostId: String, taggedEventId: String) -> Unit = { _, _ -> },
     private val onNudgePeer: (hostId: String) -> Unit = {},
     transportFactory: ((PeerEndpoint) -> RpcTransport)? = null,
@@ -206,8 +206,11 @@ class PeerMeshRpcTransport(
     }
 
     private fun fanOutTargets(): List<PeerEndpoint> {
-        val connected = peerOrder.filter { peerStateCheck(it.id) == PeerConnectionState.CONNECTED }
-        return if (connected.isNotEmpty()) connected else peerOrder
+        val active = peerOrder.filter {
+            val st = peerStateCheck(it.id)
+            st == PeerConnectionState.CONNECTED || st == PeerConnectionState.CONNECTING
+        }
+        return if (active.isNotEmpty()) active else peerOrder
     }
 
     private suspend fun fanOutPeers(
@@ -216,11 +219,26 @@ class PeerMeshRpcTransport(
     ): List<Pair<PeerEndpoint, Result<RpcHttpResponse>>> = coroutineScope {
         fanOutTargets().map { peer ->
             async {
-                peer to runCatching {
+                val first = runCatching {
                     withTimeoutOrNull(perPeerFanOutTimeoutMs) {
                         transports.getValue(peer.id).post(path, body)
                     } ?: throw RpcTransportException(504, "${peer.label} timeout")
                 }
+                if (first.isSuccess || !isTransientRpcFailure(first.exceptionOrNull()!!)) {
+                    return@async peer to first
+                }
+                // One bounded retry for large session lists (e.g. 1.4 MB over mobile Tailnet relay)
+                // when the peer is still considered live.
+                if (peerStateCheck(peer.id) == PeerConnectionState.OFFLINE) {
+                    return@async peer to first
+                }
+                delay(300L)
+                val second = runCatching {
+                    withTimeoutOrNull(perPeerFanOutTimeoutMs) {
+                        transports.getValue(peer.id).post(path, body)
+                    } ?: throw RpcTransportException(504, "${peer.label} timeout")
+                }
+                peer to second
             }
         }.awaitAll()
     }
