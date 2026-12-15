@@ -616,19 +616,31 @@ fun Composer(
                     )
                     val sendWith = onSendWith?.takeIf { running && canSend }
                     CircleAction(
-                        icon = DsIcons.ArrowUpward,
+                        icon = if (submitting) null else DsIcons.ArrowUpward,
                         description = stringResource(Res.string.chat_composer_send),
                         size = 34,
-                        background = sendFill,
+                        background = if (submitting) colors.accent.copy(alpha = 0.14f) else sendFill,
                         tint = sendTint,
                         shape = DsShapes.ctaChamfer,
-                        borderColor = if (canSend) (if (isDark) colors.accentBorder else null) else colors.borderL2,
+                        borderColor = when {
+                            submitting -> colors.accentBorder
+                            canSend -> if (isDark) colors.accentBorder else null
+                            else -> colors.borderL2
+                        },
                         enabled = canSend,
                         modifier = Modifier.graphicsLayer { scaleX = sendScale; scaleY = sendScale },
                         onClick = { submitDraft { currentOnSend?.invoke(it) } },
                         onLongClick = sendWith?.let { { sendMenuOpen = true } },
                         longClickLabel = stringResource(Res.string.hold_send_label),
-                    )
+                    ) {
+                        if (submitting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accent,
+                            )
+                        }
+                    }
                     // A turn that ends under the open menu takes it away: steering an idle session
                     // is refused, and queueing is then just a send.
                     androidx.compose.runtime.LaunchedEffect(sendWith == null) { if (sendWith == null) sendMenuOpen = false }

@@ -276,7 +276,35 @@ fun ChatContent(
                     label = "chatTab",
                 ) { current ->
                     when (current) {
-                        ChatTab.Chat -> ChatTranscript(
+                        ChatTab.Chat -> {
+                            val pendingSub = composer.pendingSubmission
+                            androidx.compose.runtime.LaunchedEffect(
+                                pendingSub,
+                                conversation?.nodes,
+                                composer.submitting,
+                                conversation?.running,
+                            ) {
+                                val p = pendingSub ?: return@LaunchedEffect
+                                val nodes = conversation?.nodes.orEmpty()
+                                if (p.isCommand) {
+                                    if (!composer.submitting) composer.pendingSubmission = null
+                                    return@LaunchedEffect
+                                }
+                                val userCount = nodes.count { it is com.labteto.dshmobile.core.session.UserMessageNode }
+                                val hasNewUser = userCount > p.baselineUserCount ||
+                                    nodes.any { it is com.labteto.dshmobile.core.session.UserMessageNode && it.seq > p.baselineLastSeq }
+                                if (hasNewUser) {
+                                    composer.pendingSubmission = null
+                                    return@LaunchedEffect
+                                }
+                                // Safety timeout after server accepted the prompt so a queued or silent
+                                // submission can never strand an optimistic bubble forever.
+                                if (p.confirmed && !composer.submitting) {
+                                    kotlinx.coroutines.delay(10_000L)
+                                    if (composer.pendingSubmission == p) composer.pendingSubmission = null
+                                }
+                            }
+                            ChatTranscript(
                             conversation = conversation,
                             loading = conversation == null && (currentSessionId != null || !baselineSettled),
                             loadingOlder = loadingOlder,
@@ -298,12 +326,14 @@ fun ChatContent(
                             sentTick = actions.sentTick,
                             followStreaming = followStreamingReply,
                             memory = transcriptMemory,
+                            pendingSubmission = pendingSub,
                             onSuggestion = if (currentSessionId != null) {
                                 { text -> composer.text = text; composer.selection = text.length }
                             } else {
                                 null
                             },
                         )
+                        }
                         else -> otherTab(current, gutter)
                     }
                 }

@@ -346,4 +346,23 @@ class ChatNodeVisibilityTest {
         events.forEach { assertNull(incremental.apply(it)) }
         assertEquals(listOf(4L), drawnCompactions(held.nodes).map { it.seq })
     }
+
+    @Test fun `hasActiveCompaction reports true only while compaction start is unclosed at tail`() {
+        val started = EventFold("s").fold(listOf(userEvent(1, "hi"), start(2, "c1"))).nodes
+        assertTrue(hasActiveCompaction(started))
+
+        val withSummaryBeforeEnd = EventFold("s").fold(listOf(userEvent(1, "hi"), start(2, "c1"), summary(3, "c1"))).nodes
+        assertTrue(hasActiveCompaction(withSummaryBeforeEnd))
+
+        val ended = EventFold("s").fold(listOf(userEvent(1, "hi"), start(2, "c1"), summary(3, "c1"), end(4, "c1"))).nodes
+        assertFalse(hasActiveCompaction(ended))
+
+        // Orphaned start superseded by a later assistant reply is not treated as actively compacting.
+        val orphaned = EventFold("s").fold(listOf(userEvent(1, "hi"), start(2, "c-old"))).nodes +
+            AssistantMessageNode(
+                seq = 5, messageId = "a1", turn = 1, step = 1, streaming = false,
+                blocks = listOf(ChatBlock(kind = "text", text = "done")),
+            )
+        assertFalse(hasActiveCompaction(orphaned))
+    }
 }

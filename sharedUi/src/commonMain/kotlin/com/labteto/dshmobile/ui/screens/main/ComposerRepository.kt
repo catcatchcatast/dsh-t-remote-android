@@ -30,6 +30,15 @@ fun adjustReferences(old: String, next: String, references: List<DraftReference>
     } }.filter { it.start >= 0 && it.end <= next.length && next.substring(it.start, it.end) == it.mention && (it.start == 0 || next[it.start - 1].isWhitespace()) && (it.end == next.length || next[it.end].isWhitespace()) }
 }
 
+data class PendingSubmission(
+    val text: String,
+    val isCommand: Boolean = false,
+    val attachmentCount: Int = 0,
+    val confirmed: Boolean = false,
+    val baselineUserCount: Int = 0,
+    val baselineLastSeq: Long = 0L,
+)
+
 class ComposerDraft(val key: ComposerKey, saved: SavedComposer = SavedComposer(), private val save: (SavedComposer) -> Unit = {}) {
     private var value by mutableStateOf(saved.text)
     var references by mutableStateOf(saved.references.filter { it.start >= 0 && it.end <= saved.text.length && it.end >= it.start && saved.text.substring(it.start, it.end) == it.mention })
@@ -58,6 +67,7 @@ class ComposerDraft(val key: ComposerKey, saved: SavedComposer = SavedComposer()
     private var modeManuallySelected by mutableStateOf(false)
     var preparing by mutableStateOf(false)
     var submitting by mutableStateOf(false)
+    var pendingSubmission by mutableStateOf<PendingSubmission?>(null)
     val attachments = mutableStateListOf<PendingAttachment>()
 
     /** Apply the app default until this composer has an explicit per-session choice. */

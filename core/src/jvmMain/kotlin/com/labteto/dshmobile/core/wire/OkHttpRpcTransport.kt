@@ -61,6 +61,7 @@ class OkHttpRpcTransport(
         .build()
 
     private val packageClient by lazy { httpClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).callTimeout(0, TimeUnit.MILLISECONDS).build() }
+    private val promptClient by lazy { httpClient.newBuilder().readTimeout(120, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build() }
 
     override suspend fun post(path: String, body: String): RpcHttpResponse =
         suspendCancellableCoroutine { continuation ->
@@ -74,9 +75,18 @@ class OkHttpRpcTransport(
                 .withExtraHeaders(extraHeaders)
                 .post(body.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            // Package operations are host-owned and may outlive the ordinary RPC read budget.
-            // Keep the connection budget, and let explicit cancellation or the host settle them.
-            val carrier = if (path in setOf("/api/pluginManager/installBundle", "/api/pluginManager/waitForInstall", "/api/commands/execute")) packageClient else httpClient
+            // Package & slash-command operations are host-owned and may outlive the ordinary RPC read budget;
+            // prompt submissions may trigger auto-compaction before settling, so give them a 120s budget.
+            val carrier = when (path) {
+                "/api/pluginManager/installBundle",
+                "/api/pluginManager/waitForInstall",
+                "/api/commands/execute",
+                -> packageClient
+                "/api/session/prompt",
+                "/api/subagents/prompt",
+                -> promptClient
+                else -> httpClient
+            }
             val call = carrier.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {

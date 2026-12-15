@@ -345,9 +345,19 @@ class DshApiClient(
             com.labteto.dshmobile.core.wire.dto.SessionOpenWorkspacePathRequest(sessionId, path),
         )
 
-    /** `session/canOpenWorkspacePath` — whether this deployment can reach a native desktop. */
-    suspend fun sessionCanOpenWorkspacePath(): RpcResult<Boolean> =
-        call("session/canOpenWorkspacePath", JsonObject(emptyMap()), Boolean.serializer())
+    private fun RpcError.isMissingEndpoint(): Boolean =
+        code == "capability-unavailable" ||
+            (code == "gateway/internal" && message.startsWith("unregistered"))
+
+    /** `desktopFiles/canOpen` (0.3.0+) with fallback to `session/canOpenWorkspacePath` (0.2.2). */
+    suspend fun sessionCanOpenWorkspacePath(): RpcResult<Boolean> {
+        val primary = call("desktopFiles/canOpen", JsonObject(emptyMap()), Boolean.serializer())
+        return if (primary is RpcResult.Err && primary.error.isMissingEndpoint()) {
+            call("session/canOpenWorkspacePath", JsonObject(emptyMap()), Boolean.serializer())
+        } else {
+            primary
+        }
+    }
 
     // ------------------------------------------------------------------ sessions
 
@@ -383,8 +393,18 @@ class DshApiClient(
     suspend fun sessionPage(request: SessionPageRequest): RpcResult<SessionPage> =
         callRequest("session/page", request)
 
-    /** `session/modelCatalog` — every currently routable model, grouped by provider. */
-    suspend fun sessionModelCatalog(): RpcResult<ModelCatalog> = callEmpty("session/modelCatalog")
+    /**
+     * `models/catalog` (0.3.0+) with fallback to `session/modelCatalog` (0.2.2) — every currently
+     * routable model, grouped by provider.
+     */
+    suspend fun sessionModelCatalog(): RpcResult<ModelCatalog> {
+        val primary = callEmpty<ModelCatalog>("models/catalog")
+        return if (primary is RpcResult.Err && primary.error.isMissingEndpoint()) {
+            callEmpty("session/modelCatalog")
+        } else {
+            primary
+        }
+    }
 
     /** `session/selectModel` — selects the complete model selection for this session. */
     suspend fun sessionSelectModel(request: SessionSelectModelRequest): RpcResult<SessionSelectModelValue> =
@@ -449,24 +469,31 @@ class DshApiClient(
         callRequest("subagents/prompt", request)
 
     /**
-     * `subagents/interruptByParent` — interrupts a live continuable child's current turn.
-     *
-     * The parent id is the authority being claimed, not a routing hint: the host refuses the call
-     * when the address does not own the live target.
+     * Interrupts a live continuable child's current turn: tries `subagents/interruptByUser` (0.3.0+)
+     * and falls back to `subagents/interruptByParent` (0.2.2) on 404.
      */
     suspend fun subagentInterrupt(
         childSessionId: String,
         parentSessionId: String,
-    ): RpcResult<SubagentInterruptValue> =
-        call(
-            "subagents/interruptByParent",
-            args {
-                put("childSessionId", JsonPrimitive(childSessionId))
-                put("parentSessionId", JsonPrimitive(parentSessionId))
-                // The host declares this discriminator required and accepts only this value.
-                put("mode", JsonPrimitive("continuable"))
-            },
+    ): RpcResult<SubagentInterruptValue> {
+        val primary = call<SubagentInterruptValue>(
+            "subagents/interruptByUser",
+            args { put("childSessionId", JsonPrimitive(childSessionId)) },
         )
+        return if (primary is RpcResult.Err && primary.error.isMissingEndpoint()) {
+            call(
+                "subagents/interruptByParent",
+                args {
+                    put("childSessionId", JsonPrimitive(childSessionId))
+                    put("parentSessionId", JsonPrimitive(parentSessionId))
+                    // The host declares this discriminator required and accepts only this value.
+                    put("mode", JsonPrimitive("continuable"))
+                },
+            )
+        } else {
+            primary
+        }
+    }
 
     // ------------------------------------------------------------------ workspaces
 

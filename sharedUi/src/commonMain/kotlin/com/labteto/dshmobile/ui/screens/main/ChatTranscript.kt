@@ -186,6 +186,8 @@ fun ChatTranscript(
      * it had already followed, for new ones.
      */
     memory: TranscriptMemory = remember { TranscriptMemory() },
+    /** Optimistic in-flight prompt or command so tapping Send gives immediate visible feedback. */
+    pendingSubmission: PendingSubmission? = null,
 ) {
     // Only the nodes that draw something: a zero-height item still costs its 4dp gap, and a turn's
     // worth of structural events stacks those gaps into a blank band under the chrome.
@@ -195,6 +197,9 @@ fun ChatTranscript(
     val policy = context.presentation.policy
     val rows = remember(conversation?.nodes, context.running, policy) {
         transcriptRows(conversation?.nodes.orEmpty(), context.running, policy)
+    }
+    val compacting = remember(conversation?.nodes) {
+        hasActiveCompaction(conversation?.nodes.orEmpty())
     }
     val hasMore = conversation?.hasMore == true
     val sessionId = conversation?.sessionId
@@ -239,7 +244,8 @@ fun ChatTranscript(
         val oldest = frozen.lastOrNull()?.seq ?: return@let rows
         frozen + rows.filter { it.seq < oldest }
     } ?: rows
-    val itemCount = displayRows.size + if (hasMore) 1 else 0
+    val showPending = pendingSubmission != null && !(pendingSubmission.isCommand && compacting)
+    val itemCount = displayRows.size + (if (hasMore) 1 else 0) + (if (compacting) 1 else 0) + (if (showPending) 1 else 0)
 
     // Opening a session lands on its newest message. In reverse layout that is index 0, which is
     // also where the list starts, so this only has to undo a position inherited from the session
@@ -443,7 +449,17 @@ fun ChatTranscript(
         // is growing under anyone's eyes.
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
     ) {
-        if (displayRows.isEmpty()) {
+        if (compacting) {
+            item(key = "active-compaction") {
+                ActiveStatusPill(label = "正在压缩上下文…")
+            }
+        }
+        if (showPending) {
+            item(key = "pending-submission") {
+                PendingSubmissionRow(pendingSubmission!!)
+            }
+        }
+        if (displayRows.isEmpty() && !showPending && !compacting) {
             item(key = "empty") {
                 // A blank page with a blinking cursor is the hardest place to start from on a
                 // phone keyboard, so a new session offers a few starters. They fill the composer
@@ -696,6 +712,97 @@ private fun TranscriptSkeleton(modifier: Modifier = Modifier) {
                     .fillMaxWidth(fraction)
                     .height(14.dp)
                     .skeleton(colors.bgLayer2, colors.hover),
+            )
+        }
+    }
+}
+
+/** Compact live-progress pill anchored at the tail of the transcript (e.g. during compaction or slash command). */
+@Composable
+private fun ActiveStatusPill(label: String) {
+    val colors = DsTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            shape = DsShapes.chip,
+            color = colors.bgLayer2,
+            border = BorderStroke(1.dp, colors.borderL2),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.accent,
+                )
+                Text(
+                    text = label,
+                    style = DsType.caption11,
+                    color = colors.labelSecondary,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Optimistic in-flight message or command indicator shown the instant Send is tapped so the user
+ * immediately sees their message is being sent (or has been accepted) even before `session/follow`
+ * echoes `user/message` or while auto-compaction runs.
+ */
+@Composable
+private fun PendingSubmissionRow(pending: PendingSubmission) {
+    val colors = DsTheme.colors
+    if (pending.isCommand) {
+        val trimmed = pending.text.trim()
+        val label = if (trimmed.startsWith("/compact", ignoreCase = true)) {
+            "正在压缩上下文…"
+        } else {
+            val cmdName = trimmed.substringBefore(' ').ifBlank { trimmed }
+            "正在执行 $cmdName…"
+        }
+        ActiveStatusPill(label = label)
+        return
+    }
+    val displayText = when {
+        pending.text.isNotBlank() && pending.attachmentCount > 0 ->
+            "${pending.text}\n[附带 ${pending.attachmentCount} 个附件]"
+        pending.text.isNotBlank() -> pending.text
+        else -> "[发送 ${pending.attachmentCount} 个附件]"
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        com.labteto.dshmobile.ui.components.UserBubble(
+            text = displayText,
+            modifier = Modifier,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(end = 4.dp),
+        ) {
+            if (!pending.confirmed) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(10.dp),
+                    strokeWidth = 1.5.dp,
+                    color = colors.accent,
+                )
+            }
+            Text(
+                text = if (pending.confirmed) "已发送" else "正在发送…",
+                style = DsType.caption11,
+                color = colors.labelTertiary,
             )
         }
     }

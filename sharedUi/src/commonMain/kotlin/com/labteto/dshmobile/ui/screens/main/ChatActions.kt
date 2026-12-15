@@ -182,7 +182,18 @@ class ChatActions internal constructor(
             }
 
             is Submission.Command -> {
+                val currentNodes = store.currentConversation.value?.nodes.orEmpty()
+                val baselineUsers = currentNodes.count { it is com.labteto.dshmobile.core.session.UserMessageNode }
+                val baselineSeq = currentNodes.maxOfOrNull { it.seq } ?: 0L
                 composer.submitting = true
+                composer.pendingSubmission = PendingSubmission(
+                    text = submission.line,
+                    isCommand = true,
+                    attachmentCount = pending.size,
+                    confirmed = false,
+                    baselineUserCount = baselineUsers,
+                    baselineLastSeq = baselineSeq,
+                )
                 attachments.clear()
                 val submitted = images.map { it.encoded().asSubmit() } +
                     receipts.map { CommandSubmitAttachment.File(it) }
@@ -196,17 +207,32 @@ class ChatActions internal constructor(
                     // the line. The restore only lands in a composer nobody has touched meanwhile —
                     // the call is in flight while the user can still type and pick.
                     if (outcome is CommandOutcome.Failed) {
+                        composer.pendingSubmission = null
                         composer.restoreRejected(text, pending)
+                    } else {
+                        composer.pendingSubmission = null
                     }
                     report(outcome)
-                    } catch (e: CancellationException) { composer.restoreRejected(text, pending); throw e }
-                    catch (e: Exception) { composer.restoreRejected(text, pending); toast(e.message ?: copy.failed) }
+                    } catch (e: CancellationException) { composer.pendingSubmission = null; composer.restoreRejected(text, pending); throw e }
+                    catch (e: Exception) { composer.pendingSubmission = null; composer.restoreRejected(text, pending); toast(e.message ?: copy.failed) }
                     finally { composer.submitting = false }
                 }
             }
 
             is Submission.Prompt -> {
+                val currentNodes = store.currentConversation.value?.nodes.orEmpty()
+                val baselineUsers = currentNodes.count { it is com.labteto.dshmobile.core.session.UserMessageNode }
+                val baselineSeq = currentNodes.maxOfOrNull { it.seq } ?: 0L
+                val optimistic = PendingSubmission(
+                    text = text,
+                    isCommand = false,
+                    attachmentCount = pending.size,
+                    confirmed = false,
+                    baselineUserCount = baselineUsers,
+                    baselineLastSeq = baselineSeq,
+                )
                 composer.submitting = true
+                composer.pendingSubmission = optimistic
                 attachments.clear()
                 store.composers.scope.launch {
                     try {
@@ -221,16 +247,27 @@ class ChatActions internal constructor(
                     } else {
                         store.promptWithAttachments(text, delivery, images.map { it.encoded() }, receipts, targetId, targetHost)
                     }
-                    if (outcome !is PromptOutcome.Ok) {
+                    if (outcome is PromptOutcome.Ok) {
+                        if (composer.pendingSubmission === optimistic) {
+                            composer.pendingSubmission = optimistic.copy(confirmed = true)
+                        }
+                    } else {
+                        if (composer.pendingSubmission === optimistic) composer.pendingSubmission = null
                         composer.restoreRejected(text, pending)
                         toast(
                             if (outcome is PromptOutcome.Rejected) imageRejectionText(copy.images, outcome.rejection, store.imageLimits.value, outcome.reason)
                             else (outcome as PromptOutcome.Failed).message,
                         )
                     }
-                    } catch (e: CancellationException) { composer.restoreRejected(text, pending); throw e }
-                    catch (e: Exception) { composer.restoreRejected(text, pending); toast(e.message ?: copy.failed) }
-                    finally { composer.submitting = false }
+                    } catch (e: CancellationException) {
+                        if (composer.pendingSubmission === optimistic) composer.pendingSubmission = null
+                        composer.restoreRejected(text, pending)
+                        throw e
+                    } catch (e: Exception) {
+                        if (composer.pendingSubmission === optimistic) composer.pendingSubmission = null
+                        composer.restoreRejected(text, pending)
+                        toast(e.message ?: copy.failed)
+                    } finally { composer.submitting = false }
                 }
             }
         }

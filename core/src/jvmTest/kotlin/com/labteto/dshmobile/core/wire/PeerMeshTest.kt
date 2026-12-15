@@ -172,6 +172,7 @@ class PeerMeshTest {
                 override fun onClosed(cause: Throwable?) {}
             },
             onPeerStateChange = { id, st -> states[id] = st },
+            offlineGraceForegroundMs = 0L,
             socketFactory = { peer, sink ->
                 peerSinks[peer.id] = sink
                 val list = peerSent.getOrPut(peer.id) { CopyOnWriteArrayList() }
@@ -454,6 +455,7 @@ class PeerMeshTest {
                 override fun onClosed(cause: Throwable?) {}
             },
             onPeerDisconnected = { disconnected.add(it) },
+            offlineGraceForegroundMs = 0L,
             socketFactory = { peer, sink ->
                 peerSinks[peer.id] = sink
                 val list = peerSent.getOrPut(peer.id) { CopyOnWriteArrayList() }
@@ -593,7 +595,7 @@ class PeerMeshTest {
         val subEntry = WireJson.parseToJsonElement(subResp.body).jsonObject["result"]!!.jsonObject["value"]!!.jsonObject["entries"]!!.jsonArray[0].jsonObject
         assertEquals("sub1__laptop", subEntry["id"]!!.jsonPrimitive.content)
 
-        // 5. OFFLINE peer fail-fast 503; ScopedRpcTransport pins to specified peer
+        // 5. OFFLINE peer fail-fast 503 on read RPC; ScopedRpcTransport pins to specified peer
         peerStates["home"] = PeerConnectionState.OFFLINE
         val scoped = ScopedRpcTransport(mesh, "home")
         var failedStatus = 0
@@ -603,5 +605,141 @@ class PeerMeshTest {
             failedStatus = e.status
         }
         assertEquals(503, failedStatus)
+    }
+
+    @Test
+    fun `DshApiClient tries 0_3_0 endpoints first and falls back to 0_2_2 on 404`() = runBlocking {
+        val seenPaths = mutableListOf<String>()
+        fun fakeClient(handlers: Map<String, () -> RpcHttpResponse>): DshApiClient = DshApiClient(
+            object : RpcTransport {
+                override suspend fun post(path: String, body: String): RpcHttpResponse {
+                    seenPaths.add(path)
+                    val handler = handlers[path] ?: throw RpcTransportException(404, "not found")
+                    return handler()
+                }
+                override suspend fun <T> download(path: String, consume: (String?, String?, Source) -> T): T =
+                    throw UnsupportedOperationException()
+                override suspend fun upload(path: String, contentType: String, contentLength: Long, body: Source, onProgress: ((Long) -> Unit)?): RpcHttpResponse =
+                    throw UnsupportedOperationException()
+            },
+        )
+
+        val catalogJson = """{"type":"server-response","rpcId":"r1","result":{"ok":true,"value":{"default":{"provider":"deepseek","model":"deepseek-chat"},"routableProviders":["deepseek"],"groups":[],"failures":[]}}}"""
+        val interruptJson = """{"type":"server-response","rpcId":"r2","result":{"ok":true,"value":{"interrupted":true}}}"""
+        val canOpenJson = """{"type":"server-response","rpcId":"r3","result":{"ok":true,"value":true}}"""
+
+        // 0.3.0 host: hits models/catalog, subagents/interruptByUser, desktopFiles/canOpen directly
+        val c030 = fakeClient(
+            mapOf(
+                "/api/models/catalog" to { RpcHttpResponse(200, catalogJson) },
+                "/api/subagents/interruptByUser" to { RpcHttpResponse(200, interruptJson) },
+                "/api/desktopFiles/canOpen" to { RpcHttpResponse(200, canOpenJson) },
+            ),
+        )
+        assertTrue(c030.sessionModelCatalog() is RpcResult.Ok)
+        assertTrue(c030.subagentInterrupt("child-1", "parent-1") is RpcResult.Ok)
+        assertEquals(RpcResult.Ok(true), c030.sessionCanOpenWorkspacePath())
+        assertEquals(listOf("/api/models/catalog", "/api/subagents/interruptByUser", "/api/desktopFiles/canOpen"), seenPaths)
+
+        // 0.2.2 host: 404 on new endpoints falls back cleanly to legacy endpoints
+        seenPaths.clear()
+        val c022 = fakeClient(
+            mapOf(
+                "/api/session/modelCatalog" to { RpcHttpResponse(200, catalogJson) },
+                "/api/subagents/interruptByParent" to { RpcHttpResponse(200, interruptJson) },
+                "/api/session/canOpenWorkspacePath" to { RpcHttpResponse(200, canOpenJson) },
+            ),
+        )
+        assertTrue(c022.sessionModelCatalog() is RpcResult.Ok)
+        assertTrue(c022.subagentInterrupt("child-1", "parent-1") is RpcResult.Ok)
+        assertEquals(RpcResult.Ok(true), c022.sessionCanOpenWorkspacePath())
+        assertEquals(
+            listOf(
+                "/api/models/catalog",
+                "/api/session/modelCatalog",
+                "/api/subagents/interruptByUser",
+                "/api/subagents/interruptByParent",
+                "/api/desktopFiles/canOpen",
+                "/api/session/canOpenWorkspacePath",
+            ),
+            seenPaths,
+        )
+    }
+
+    @Test
+    fun `PeerMeshMuxSocket holds CONNECTED during transient grace reconnect and PeerMeshRpcTransport nudges on prompt`() = runBlocking {
+        val peerSinks = mutableMapOf<String, WsChannelSink>()
+        val transitions = CopyOnWriteArrayList<Pair<String, PeerConnectionState>>()
+        val nudged = CopyOnWriteArrayList<String>()
+        val sentToLaptop = CopyOnWriteArrayList<String>()
+        var connectCount = 0
+
+        val peers = listOf(
+            PeerEndpoint("laptop", "Laptop", "https://laptop.ts.net:58942", "tok"),
+        )
+        val mesh = PeerMeshMuxSocket(
+            peers = peers,
+            client = OkHttpClient(),
+            sink = object : WsChannelSink {
+                override fun onOpen() {}
+                override fun onMessage(text: String) {}
+                override fun onClosed(cause: Throwable?) {}
+            },
+            onPeerStateChange = { id, st -> transitions.add(id to st) },
+            offlineGraceForegroundMs = 1_500L,
+            socketFactory = { peer, sink ->
+                connectCount++
+                peerSinks[peer.id] = sink
+                object : MuxSocket {
+                    override fun start() {
+                        if (connectCount == 1) sink.onOpen()
+                    }
+                    override fun send(text: String): Boolean {
+                        sentToLaptop.add(text)
+                        return true
+                    }
+                    override fun close() {}
+                }
+            },
+        )
+        try {
+            mesh.start()
+            assertEquals(PeerConnectionState.CONNECTED, transitions.last().second)
+
+            // Transient drop: must NOT immediately flash OFFLINE while inside grace window
+            peerSinks["laptop"]!!.onClosed(null)
+            assertEquals(PeerConnectionState.CONNECTED, transitions.last().second)
+
+            // Queue direct stream during grace reconnect, then recover on reconnect -> flushed seamlessly
+            mesh.send("""{"type":"open","streamId":"f1","endpoint":"session/follow","payload":{"args":{"sessionId":"s1__laptop"}}}""")
+            kotlinx.coroutines.delay(400L)
+            peerSinks["laptop"]!!.onOpen()
+            assertTrue(sentToLaptop.any { it.contains("session/follow") })
+            assertTrue(transitions.none { it.second == PeerConnectionState.OFFLINE })
+
+            // Verify prompt attempts HTTP directly & nudges peer even when peerStateCheck reports OFFLINE
+            var promptReached = false
+            val rpc = PeerMeshRpcTransport(
+                peers = peers,
+                client = OkHttpClient(),
+                peerStateCheck = { PeerConnectionState.OFFLINE },
+                onNudgePeer = { nudged.add(it) },
+                transportFactory = {
+                    object : RpcTransport {
+                        override suspend fun post(path: String, body: String): RpcHttpResponse {
+                            promptReached = true
+                            return RpcHttpResponse(200, """{"type":"server-response","rpcId":"p1","result":{"ok":true,"value":{"accepted":true}}}""")
+                        }
+                        override suspend fun <T> download(path: String, consume: (String?, String?, Source) -> T): T = throw UnsupportedOperationException()
+                        override suspend fun upload(path: String, contentType: String, contentLength: Long, body: Source, onProgress: ((Long) -> Unit)?): RpcHttpResponse = throw UnsupportedOperationException()
+                    }
+                },
+            )
+            rpc.post("/api/session/prompt", """{"type":"client-request","rpcId":"p1","method":"session/prompt","payload":{"args":{"sessionId":"s1__laptop"}}}""")
+            assertTrue(promptReached)
+            assertEquals(listOf("laptop"), nudged.toList())
+        } finally {
+            mesh.close()
+        }
     }
 }

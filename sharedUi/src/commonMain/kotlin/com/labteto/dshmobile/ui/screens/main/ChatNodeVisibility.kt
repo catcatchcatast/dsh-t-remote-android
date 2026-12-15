@@ -173,5 +173,42 @@ internal const val COMPACTION_SUMMARY_KIND = "compaction/summary"
  */
 internal fun CompactionNode.drawsInTranscript(): Boolean = kind == COMPACTION_SUMMARY_KIND
 
+/**
+ * Whether a compaction is currently running at the tail of [nodes]: a `compaction/start` that has
+ * no matching `compaction/end` (and is not superseded by a later turn end or assistant reply from
+ * an older crashed session).
+ */
+internal fun hasActiveCompaction(nodes: List<ChatNode>): Boolean {
+    if (nodes.isEmpty()) return false
+    val endedIds = HashSet<String>()
+    var latestEndSeq = Long.MIN_VALUE
+    var latestUnclosedStartSeq = Long.MIN_VALUE
+    for (node in nodes) {
+        if (node !is CompactionNode) continue
+        val cid = (node.data as? JsonObject)?.get("compactionId")
+            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        if (node.kind == "compaction/end") {
+            if (!cid.isNullOrBlank()) endedIds.add(cid)
+            if (node.seq > latestEndSeq) latestEndSeq = node.seq
+        }
+    }
+    for (node in nodes) {
+        if (node !is CompactionNode || node.kind != "compaction/start") continue
+        val cid = (node.data as? JsonObject)?.get("compactionId")
+            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        val closed = if (!cid.isNullOrBlank()) cid in endedIds else latestEndSeq >= node.seq
+        if (!closed && node.seq > latestUnclosedStartSeq) {
+            latestUnclosedStartSeq = node.seq
+        }
+    }
+    if (latestUnclosedStartSeq == Long.MIN_VALUE) return false
+    // Guard against orphaned compaction/start left behind by an ancient crashed session:
+    // if a later assistant message or turn end already landed after it, it is no longer active.
+    val superseded = nodes.any { n ->
+        n.seq > latestUnclosedStartSeq && (n is AssistantMessageNode || n is TurnEndNode)
+    }
+    return !superseded
+}
+
 /** The `turn/end` reasons [ChatNodeItem] draws something for. */
 internal val DRAWN_TURN_END_KINDS = setOf("aborted", "interrupted", "error", "max-tokens")

@@ -300,6 +300,9 @@ class PeerMeshManager @Inject constructor(
             onEventResultSent = { hostId, taggedEventId ->
                 activeMuxRef.get()?.clearPendingWaterfall(hostId, taggedEventId)
             },
+            onNudgePeer = { hostId ->
+                activeMuxRef.get()?.nudgePeer(hostId)
+            },
         )
     }
 
@@ -308,9 +311,15 @@ class PeerMeshManager @Inject constructor(
         sink: WsChannelSink,
     ): MuxSocket {
         val activePeers = effectivePeers()
+        // Disable aggressive client-side pingInterval kill on WebSockets: official DSH gateways
+        // send server-side Pings every 30s with tolerant missed-heartbeat handling, while OkHttp's
+        // client pingInterval tears down the whole socket on a single delayed mobile/Tailnet Pong.
+        val wsClient = client.newBuilder()
+            .pingInterval(0, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
         val mux = PeerMeshMuxSocket(
             peers = activePeers,
-            client = client,
+            client = wsClient,
             sink = sink,
             onPeerStateChange = { hostId, state ->
                 val livePeer = _peers.value.firstOrNull { it.id == hostId }

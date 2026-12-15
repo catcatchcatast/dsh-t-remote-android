@@ -108,7 +108,9 @@ class HarnessClientFactory @Inject constructor(
                 peerMeshManager.createMuxSocket(okHttpClient, sink)
             }
         }
-        val http = httpClient(config.relayFingerprint)
+        val http = httpClient(config.relayFingerprint).newBuilder()
+            .pingInterval(0, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
         val authorization = authorizationFor(config)
         val base = config.baseUrl
         val cookie = cookieFor(config)
