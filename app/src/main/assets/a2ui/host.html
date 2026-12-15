@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3, user-scalable=yes" />
+  <link rel="icon" href="data:," />
   <style>
     :root {
       --dsw-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -119,6 +120,18 @@
       }
 
       window.__DSH_A2UI_LOCALE__ = 'zh';
+      window.__A2UI_ERRORS__ = [];
+      window.__A2UI_STATE__ = { ready: false, renderCalls: 0, lastMsgCount: 0, lastError: null };
+      window.addEventListener('error', function (ev) {
+        const msg = (ev && ev.message) ? ev.message : String(ev);
+        window.__A2UI_ERRORS__.push('error: ' + msg);
+        window.__A2UI_STATE__.lastError = msg;
+      });
+      window.addEventListener('unhandledrejection', function (ev) {
+        const reason = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : 'unhandledrejection';
+        window.__A2UI_ERRORS__.push('rejection: ' + reason);
+        window.__A2UI_STATE__.lastError = reason;
+      });
       const chunkCache = Object.create(null);
       const chunkPromises = Object.create(null);
       const extraModules = Object.create(null);
@@ -170,8 +183,16 @@
         },
       };
 
+      const rootRequire = makeRequire();
+
       window.__A2UI_GET_RUNTIME__ = function () {
         return chunkCache['client.runtime.js'] || null;
+      };
+
+      window.__A2UI_LOAD_STREAMING__ = function () {
+        const rt = chunkCache['client.runtime.js'];
+        if (rt && rt.StreamingExpressSession) return Promise.resolve(rt);
+        return rootRequire.async('./client.streaming.js');
       };
     })();
   </script>
@@ -277,38 +298,47 @@
         scheduleResizeReport();
       };
 
-      window.renderA2ui = function (payload) {
-        if (!runtime || !runtime.SurfaceGroupView) {
-          rootEl.innerHTML = '<div class="a2ui-host-error">A2UI runtime unavailable</div>';
-          return;
-        }
-        let messages = Array.isArray(payload.messages) ? payload.messages : [];
-        let surfaceIds = Array.isArray(payload.surfaceIds) && payload.surfaceIds.length > 0
-          ? new Set(payload.surfaceIds)
-          : undefined;
-        if (messages.length === 0 && typeof payload.expressUi === 'string' && payload.expressUi.trim() && runtime.StreamingExpressSession) {
-          try {
-            const sess = new runtime.StreamingExpressSession();
-            if (typeof sess.update === 'function') {
-              const snap = sess.update(payload.expressUi, true);
-              if (snap && Array.isArray(snap.messages)) messages = snap.messages;
-              if (snap && Array.isArray(snap.surfaceIds) && snap.surfaceIds.length > 0) surfaceIds = new Set(snap.surfaceIds);
-            } else if (sess.stream && typeof sess.stream.feed === 'function') {
-              const collected = [];
-              for (const ev of sess.stream.feed(payload.expressUi)) {
+      function compileExpressSession(streamingMod, expressUi) {
+        if (!streamingMod || typeof streamingMod.StreamingExpressSession !== 'function') return null;
+        try {
+          const sess = new streamingMod.StreamingExpressSession();
+          if (typeof sess.advance === 'function') {
+            const snap = sess.advance(expressUi, true);
+            if (snap && Array.isArray(snap.messages)) {
+              return {
+                messages: snap.messages,
+                surfaceIds: Array.isArray(snap.surfaceIds) && snap.surfaceIds.length > 0 ? new Set(snap.surfaceIds) : undefined,
+              };
+            }
+          } else if (typeof sess.update === 'function') {
+            const snap = sess.update(expressUi, true);
+            if (snap && Array.isArray(snap.messages)) {
+              return {
+                messages: snap.messages,
+                surfaceIds: Array.isArray(snap.surfaceIds) && snap.surfaceIds.length > 0 ? new Set(snap.surfaceIds) : undefined,
+              };
+            }
+          } else if (sess.stream && typeof sess.stream.feed === 'function') {
+            const collected = [];
+            for (const ev of sess.stream.feed(expressUi)) {
+              if (ev && ev.type === 'a2ui' && Array.isArray(ev.a2ui)) collected.push(...ev.a2ui);
+            }
+            if (typeof sess.stream.close === 'function') {
+              for (const ev of sess.stream.close()) {
                 if (ev && ev.type === 'a2ui' && Array.isArray(ev.a2ui)) collected.push(...ev.a2ui);
               }
-              if (typeof sess.stream.close === 'function') {
-                for (const ev of sess.stream.close()) {
-                  if (ev && ev.type === 'a2ui' && Array.isArray(ev.a2ui)) collected.push(...ev.a2ui);
-                }
-              }
-              messages = collected;
             }
-          } catch (e) {
-            console.warn('[a2ui-host] express compile failed:', e);
+            return { messages: collected, surfaceIds: undefined };
           }
+        } catch (e) {
+          console.warn('[a2ui-host] express compile failed:', e);
         }
+        return null;
+      }
+
+      let renderGeneration = 0;
+
+      function mountSurface(payload, messages, surfaceIds) {
         const readOnly = !!payload.readOnly;
         const isFullscreen = document.body.classList.contains('mode-fullscreen');
         const variant = isFullscreen ? 'card' : 'bare';
@@ -362,8 +392,45 @@
         scheduleResizeReport();
         setTimeout(scheduleResizeReport, 120);
         setTimeout(scheduleResizeReport, 400);
+      }
+
+      window.renderA2ui = function (payload) {
+        window.__A2UI_STATE__.renderCalls += 1;
+        if (!runtime || !runtime.SurfaceGroupView) {
+          rootEl.innerHTML = '<div class="a2ui-host-error">A2UI runtime unavailable</div>';
+          return;
+        }
+        const gen = ++renderGeneration;
+        let messages = Array.isArray(payload.messages) ? payload.messages : [];
+        let surfaceIds = Array.isArray(payload.surfaceIds) && payload.surfaceIds.length > 0
+          ? new Set(payload.surfaceIds)
+          : undefined;
+        if (messages.length === 0 && typeof payload.expressUi === 'string' && payload.expressUi.trim()) {
+          window.__A2UI_LOAD_STREAMING__().then(function (streamingMod) {
+            if (gen !== renderGeneration) return;
+            const compiled = compileExpressSession(streamingMod, payload.expressUi);
+            if (compiled && Array.isArray(compiled.messages)) {
+              messages = compiled.messages;
+              if (compiled.surfaceIds) surfaceIds = compiled.surfaceIds;
+            }
+            window.__A2UI_STATE__.lastMsgCount = messages.length;
+            mountSurface(payload, messages, surfaceIds);
+          }).catch(function (e) {
+            if (gen !== renderGeneration) return;
+            const errMsg = e && e.message ? e.message : String(e);
+            window.__A2UI_ERRORS__.push('streaming: ' + errMsg);
+            window.__A2UI_STATE__.lastError = errMsg;
+            console.warn('[a2ui-host] streaming chunk load failed:', e);
+            rootEl.innerHTML = '<div class="a2ui-host-error">A2UI 交互组件加载失败：' + errMsg + '</div>';
+            scheduleResizeReport();
+          });
+          return;
+        }
+        window.__A2UI_STATE__.lastMsgCount = messages.length;
+        mountSurface(payload, messages, surfaceIds);
       };
 
+      window.__A2UI_STATE__.ready = true;
       if (window.A2uiHost && typeof window.A2uiHost.onReady === 'function') {
         window.A2uiHost.onReady();
       }

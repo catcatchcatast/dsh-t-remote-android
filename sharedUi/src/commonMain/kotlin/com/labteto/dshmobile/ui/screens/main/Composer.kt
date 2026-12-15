@@ -632,15 +632,18 @@ fun Composer(
                         onClick = { submitDraft { currentOnSend?.invoke(it) } },
                         onLongClick = sendWith?.let { { sendMenuOpen = true } },
                         longClickLabel = stringResource(Res.string.hold_send_label),
-                    ) {
-                        if (submitting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.accent,
-                            )
-                        }
-                    }
+                        content = if (submitting) {
+                            {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accent,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
                     // A turn that ends under the open menu takes it away: steering an idle session
                     // is refused, and queueing is then just a send.
                     androidx.compose.runtime.LaunchedEffect(sendWith == null) { if (sendWith == null) sendMenuOpen = false }
