@@ -16,7 +16,7 @@ import java.io.File
  * adb shell run-as com.labteto.dshmobile.debug sh -c 'echo http://10.0.2.2:8787/ > files/update-feed-override.txt'
  * ```
  *
- * The feed must answer `repos/sorsama/deepseek-harness-mobile/releases/latest` under that base the
+ * The feed must answer `repos/catcatchcatast/dsh-t-remote-android/releases/latest` under that base the
  * way GitHub does. Only loopback and the emulator's alias for the host computer are accepted, for
  * the base URL and for every download and redirect while the override is on: the override exists
  * to test against a server on the developer's own machine, not to fetch builds from anywhere.

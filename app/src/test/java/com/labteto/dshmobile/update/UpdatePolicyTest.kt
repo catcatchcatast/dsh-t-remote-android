@@ -16,8 +16,8 @@ class UpdatePolicyTest {
     @Test
     fun `GitHub and its release download hosts are allowed over https`() {
         listOf(
-            "https://api.github.com/repos/sorsama/deepseek-harness-mobile/releases/latest",
-            "https://github.com/sorsama/deepseek-harness-mobile/releases/download/v0.22.0/app-release.apk",
+            "https://api.github.com/repos/catcatchcatast/dsh-t-remote-android/releases/latest",
+            "https://github.com/catcatchcatast/dsh-t-remote-android/releases/download/v0.25.2/app-release.apk",
             "https://objects.githubusercontent.com/github-production-release-asset/1?sig=x",
             "https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=x",
         ).forEach { assertTrue(it, DownloadHostPolicy.GitHub.allowsUrl(it)) }
@@ -26,7 +26,7 @@ class UpdatePolicyTest {
     @Test
     fun `anything else is refused`() {
         listOf(
-            "http://github.com/sorsama/deepseek-harness-mobile/releases/download/v1/app-release.apk",
+            "http://github.com/catcatchcatast/dsh-t-remote-android/releases/download/v1/app-release.apk",
             "https://github.com:8443/x.apk",
             "https://github.com.example.net/x.apk",
             "https://evilgithub.com/x.apk",

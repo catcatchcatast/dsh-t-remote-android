@@ -23,7 +23,7 @@ class LocalTestFeedTest {
     @Test
     fun `the feed answers GitHub's paths under the base`() {
         val feed = localTestFeed("http://10.0.2.2:8787/feed".toHttpUrl())!!
-        assertEquals("http://10.0.2.2:8787/feed/repos/sorsama/deepseek-harness-mobile/releases/latest", feed.latestReleaseUrl)
+        assertEquals("http://10.0.2.2:8787/feed/repos/catcatchcatast/dsh-t-remote-android/releases/latest", feed.latestReleaseUrl)
         assertEquals("http://10.0.2.2:8787/feed/releases/latest", feed.releasesPageUrl)
     }
 
@@ -38,7 +38,7 @@ class LocalTestFeedTest {
     fun `while the override is on only local hosts may be fetched`() {
         val policy = localTestFeed("http://10.0.2.2:8787/".toHttpUrl())!!.policy
         assertTrue(policy.allowsUrl("http://10.0.2.2:8787/download/app-release.apk"))
-        assertFalse(policy.allowsUrl("https://github.com/sorsama/deepseek-harness-mobile/releases/download/v1/app-release.apk"))
+        assertFalse(policy.allowsUrl("https://github.com/catcatchcatast/dsh-t-remote-android/releases/download/v1/app-release.apk"))
         assertFalse(policy.allowsUrl("http://192.168.1.20/app.apk"))
     }
 }
