@@ -100,7 +100,7 @@ flowchart LR
 ./gradlew :app:assembleDebug
 
 # Assemble signed release APK (com.labteto.dshmobile)
-DSH_VERSION_NAME=0.25.2 \
+DSH_VERSION_NAME=0.25.3 \
 DSH_KEYSTORE=/path/to/release.keystore \
 DSH_KEYSTORE_PASSWORD=... \
 DSH_KEY_ALIAS=... \
