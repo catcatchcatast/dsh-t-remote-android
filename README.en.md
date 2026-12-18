@@ -59,10 +59,15 @@ flowchart LR
 
 ## UI Preview
 
-| A2UI 0.5.18 Charts & Mermaid | A2UI 0.5.18 Approval Card |
-| :---: | :---: |
-| <img src="docs/images/a2ui-charts.png" width="280" alt="A2UI charts and Mermaid"> | <img src="docs/images/a2ui-ask.png" width="280" alt="A2UI interactive approval card"> |
-| Streaming KPI cards, ECharts plots, and Mermaid graphs | Review diffs and confirm actions directly on mobile |
+| Multi-Host & Built-in Tailscale | Multi-Host Drawer | Inline Images & File Links |
+| :---: | :---: | :---: |
+| <img src="docs/images/01-connect-tailnet.png" width="240" alt="Built-in Tailscale and paired hosts"> | <img src="docs/images/02-multihost-drawer.png" width="240" alt="Multi-host session drawer"> | <img src="docs/images/03-inline-images.png" width="240" alt="Inline workspace images and file links in chat"> |
+| Built-in Tailscale without system VPN; one-tap connect all | `3/3 online` with host tabs and activity-sorted projects | Workspace images render inline while file links stay clickable pills |
+
+| Workspace Image Preview | A2UI 0.5.18 Charts & Mermaid | A2UI 0.5.18 Approval Card |
+| :---: | :---: | :---: |
+| <img src="docs/images/04-workspace-preview.png" width="240" alt="Workspace image preview"> | <img src="docs/images/05-a2ui-charts.png" width="240" alt="A2UI charts and Mermaid"> | <img src="docs/images/06-a2ui-ask.png" width="240" alt="A2UI interactive approval card"> |
+| Tapping file links opens full-resolution workspace preview | Streaming KPI cards, ECharts plots, and Mermaid graphs | Review diffs and confirm actions directly on mobile |
 
 ---
 

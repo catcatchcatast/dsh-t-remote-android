@@ -61,10 +61,15 @@ flowchart LR
 
 ## 界面预览
 
-| A2UI 0.5.18 图表与流程图 | A2UI 0.5.18 交互审批卡片 |
-| :---: | :---: |
-| <img src="docs/images/a2ui-charts.png" width="280" alt="A2UI 图表与 Mermaid 流程图"> | <img src="docs/images/a2ui-ask.png" width="280" alt="A2UI 部署变更确认卡片"> |
-| 流式渲染统计指标、ECharts 折线与 Mermaid | 手机端直接审阅 Diff、勾选策略并确认继续 |
+| 多主机与内置 Tailscale | 多机聚合侧边栏 | 对话内嵌图片与文件链接 |
+| :---: | :---: | :---: |
+| <img src="docs/images/01-connect-tailnet.png" width="240" alt="内置 Tailscale 与多台已配对电脑"> | <img src="docs/images/02-multihost-drawer.png" width="240" alt="多机聚合侧边栏"> | <img src="docs/images/03-inline-images.png" width="240" alt="对话内直接渲染工作区图片与文件链接"> |
+| 零系统 VPN 启动内置 Tailscale，一键连接全部电脑 | `3/3 在线`，按主机筛选与按项目最新活跃排序 | 工作区图片直接内嵌显示，普通文件保留可点击胶囊 |
+
+| 工作区图片预览 | A2UI 0.5.18 图表与流程图 | A2UI 0.5.18 交互审批卡片 |
+| :---: | :---: | :---: |
+| <img src="docs/images/04-workspace-preview.png" width="240" alt="工作区图片文件预览"> | <img src="docs/images/05-a2ui-charts.png" width="240" alt="A2UI 图表与 Mermaid 流程图"> | <img src="docs/images/06-a2ui-ask.png" width="240" alt="A2UI 部署变更确认卡片"> |
+| 点击文件链接直接打开原图预览、尺寸信息与保存操作 | 流式渲染统计指标、ECharts 折线与 Mermaid | 手机端直接审阅 Diff、勾选策略并确认继续 |
 
 ---
 
