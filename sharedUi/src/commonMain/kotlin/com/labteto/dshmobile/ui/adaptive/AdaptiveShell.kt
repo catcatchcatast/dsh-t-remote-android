@@ -168,16 +168,26 @@ fun AdaptiveShell(
                 }
             },
         ) {
-            if (overlayList && plan.detailsDockable && detailsShown) {
-                Row(Modifier.fillMaxSize()) {
-                    Box(Modifier.weight(1f).fillMaxHeight().consumeWindowInsets(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.End),
-                    )) { chatSlot() }
-                    Box(Modifier.width(plan.detailsWidth).fillMaxHeight().consumeWindowInsets(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Start),
-                    )) { details() }
-                }
-            } else chatSlot()
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .guardModalDrawerVerticalSwipes(
+                        drawerClosed = drawerState.isClosed,
+                        rtl = rtl,
+                    ),
+            ) {
+                if (overlayList && plan.detailsDockable && detailsShown) {
+                    Row(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxHeight().consumeWindowInsets(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.End),
+                        )) { chatSlot() }
+                        Box(Modifier.width(plan.detailsWidth).fillMaxHeight().consumeWindowInsets(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Start),
+                        )) { details() }
+                    }
+                } else chatSlot()
+            }
         }
         return
     }
