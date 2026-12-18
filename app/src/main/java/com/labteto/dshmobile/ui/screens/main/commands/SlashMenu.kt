@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.HorizontalDivider
@@ -162,7 +163,14 @@ internal fun SlashMenu(
                     }
                     trailing?.let {
                         Spacer(Modifier.width(DsSpacing.xsmall))
-                        Text(it, style = DsType.mono12, color = colors.labelCaption, maxLines = 1)
+                        Text(
+                            it,
+                            style = DsType.mono12,
+                            color = colors.labelCaption,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 120.dp),
+                        )
                     }
                 }
                 if (index != rows.lastIndex) {
