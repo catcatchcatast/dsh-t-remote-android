@@ -992,9 +992,19 @@ fun SessionDrawer(
                                     isCurrent = session.sessionId == currentSessionId || session.sessionId in openPath,
                                     store = store,
                                     scope = scope,
-                                    // A held row is placed by the finger, so the list's own slide must not
-                                    // also move it; everything else glides out of its way.
-                                    modifier = if (held) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
+                                    // Only animate item placement while a row/project is actively being dragged so
+                                    // neighbours glide out of its way. During workspace expand/collapse or filter
+                                    // switches, placement springs race against newly-inserted/removed rows and cause
+                                    // headers to slide directly over session text or leave blank voids.
+                                    modifier = when {
+                                        held -> Modifier
+                                        reorder.active -> Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                        else -> Modifier.animateItem(
+                                            fadeInSpec = androidx.compose.animation.core.tween(140, easing = com.labteto.dshmobile.ui.theme.DsAnimations.inkStandard),
+                                            placementSpec = null,
+                                            fadeOutSpec = null,
+                                        )
+                                    },
                                     reorder = reorder,
                                     blockKey = block?.key,
                                     drag = if (depth == 0 && block != null) dragFor(block, root) else null,
@@ -1100,7 +1110,7 @@ fun SessionDrawer(
                                     stringResource(Res.string.ink_chat_sessions),
                                     Modifier
                                         .padding(top = DsSpacing.small)
-                                        .animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                        .then(if (reorder.active) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null) else Modifier)
                                         .reorderPresentation(reorder, null, null),
                                 )
                             }
@@ -1145,7 +1155,7 @@ fun SessionDrawer(
                                         count = groupCountByDay[entry.group.day],
                                         showTopDivider = gIdx > 0,
                                         modifier = Modifier
-                                            .animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                            .then(if (reorder.active) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null) else Modifier)
                                             .reorderPresentation(reorder, null, null),
                                     )
                                 }
@@ -1158,7 +1168,7 @@ fun SessionDrawer(
                                         isCurrent = session.sessionId == currentSessionId || session.sessionId in openPath,
                                         store = store,
                                         scope = scope,
-                                        modifier = if (held) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
+                                        modifier = if (!held && reorder.active) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null) else Modifier,
                                         reorder = reorder,
                                         blockKey = entry.block?.key,
                                         drag = if (entry.depth == 0 && entry.block != null) dragFor(entry.block, entry.root) else null,

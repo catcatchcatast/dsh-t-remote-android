@@ -101,7 +101,11 @@ internal fun LazyListScope.workspaceGroups(
                 } else {
                     null
                 },
-                modifier = if (heldProject) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
+                modifier = if (reorder.active && !heldProject) {
+                    Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                } else {
+                    Modifier
+                },
                 drag = if (projectsDraggable && !block.isOther && at >= 0) {
                     RowDrag(
                         onPickUp = { reorder.start(block.key, PROJECTS_GROUP, order) },
@@ -125,6 +129,7 @@ internal fun LazyListScope.workspaceGroups(
                     onMore = { onShowMore(block.key, window.rows.size) },
                     onCollapse = { onShowLess(block.key) },
                     controlsEnabled = !reorder.active,
+                    reorderActive = reorder.active,
                 ) { root -> rows(root, block) }
             }
         }
@@ -163,7 +168,7 @@ internal fun ProjectHeader(
     val toggleLabel = stringResource(if (collapsed) Res.string.chatlist_project_expand else Res.string.chatlist_project_collapse, title)
     val held = drag != null && reorder.draggedId == blockKey && reorder.groupKey == PROJECTS_GROUP
     val indexText = (groupIndex + 1).toString().padStart(2, '0')
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth().background(colors.sidebar)) {
         if (groupIndex > 0) {
             Box(
                 Modifier
@@ -276,7 +281,7 @@ internal fun DateHeading(
     showTopDivider: Boolean = false,
 ) {
     val colors = DsTheme.colors
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth().background(colors.sidebar)) {
         if (showTopDivider) {
             Box(
                 Modifier

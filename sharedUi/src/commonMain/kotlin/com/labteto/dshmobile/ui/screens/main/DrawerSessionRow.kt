@@ -167,7 +167,7 @@ internal fun SessionRowItem(
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp)
                 .padding(start = (depth * 14).dp)
-                .arrival(index)
+                .then(if (inProjectTree) Modifier else Modifier.arrival(index))
                 .then(
                     if (reorder != null) {
                         Modifier.reorderPresentation(reorder, if (drag != null) session.sessionId else null, blockKey)

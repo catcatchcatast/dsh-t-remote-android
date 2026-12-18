@@ -1,5 +1,6 @@
 package com.labteto.dshmobile.ui.screens.main
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +26,7 @@ import com.labteto.dshmobile.shared.resources.chatlist_sessions_collapse
 import com.labteto.dshmobile.shared.resources.chatlist_sessions_more
 import com.labteto.dshmobile.ui.components.clickable
 import com.labteto.dshmobile.ui.components.localizedCount
+import com.labteto.dshmobile.ui.theme.DsAnimations
 import com.labteto.dshmobile.ui.theme.DsShapes
 import com.labteto.dshmobile.ui.theme.DsTheme
 import com.labteto.dshmobile.ui.theme.DsType
@@ -72,14 +74,24 @@ fun LazyListScope.workspaceSessionItems(
     onMore: () -> Unit,
     onCollapse: () -> Unit,
     controlsEnabled: Boolean = true,
+    reorderActive: Boolean = false,
     renderRoot: LazyListScope.(SessionRow) -> Unit,
 ) {
     window.rows.forEach { renderRoot(it) }
     if (window.remaining > 0 || window.canCollapse) {
         item(key = workspaceControlsKey(key)) {
             val colors = DsTheme.colors
+            val itemAnim = if (reorderActive) {
+                Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+            } else {
+                Modifier.animateItem(
+                    fadeInSpec = tween(140, easing = DsAnimations.inkStandard),
+                    placementSpec = null,
+                    fadeOutSpec = null,
+                )
+            }
             Column(
-                Modifier
+                itemAnim
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp)
                     .drawBehind {
