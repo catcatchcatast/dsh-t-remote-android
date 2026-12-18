@@ -569,6 +569,7 @@ class PeerMeshMuxSocket(
     private val activeHostProvider: () -> String? = { null },
     private val offlineGraceForegroundMs: Long = DEFAULT_OFFLINE_GRACE_FOREGROUND_MS,
     private val offlineGraceBackgroundMs: Long = DEFAULT_OFFLINE_GRACE_BACKGROUND_MS,
+    private val directOpenTimeoutMs: Long = DEFAULT_DIRECT_OPEN_TIMEOUT_MS,
     private val socketFactory: ((PeerEndpoint, WsChannelSink) -> MuxSocket)? = null,
 ) : MuxSocket {
 
@@ -597,6 +598,9 @@ class PeerMeshMuxSocket(
     private val peerSockets = ConcurrentHashMap<String, MuxSocket>()
     private val peerReconnectJobs = ConcurrentHashMap<String, Job>()
     private val peerInitialFailed = ConcurrentHashMap<String, Throwable>()
+    private val lastPeerInboundMs = ConcurrentHashMap<String, Long>()
+    private val directOpenWatchdogs = ConcurrentHashMap<String, Job>()
+    private val retriedDirectStreamIds = ConcurrentHashMap.newKeySet<String>()
     private data class PendingDirectOpen(val clientStreamId: String, val endpoint: String, val payload: JsonElement?)
     private val pendingDirectOpens = ConcurrentHashMap<String, MutableList<PendingDirectOpen>>()
 
@@ -635,7 +639,9 @@ class PeerMeshMuxSocket(
     private val workspaceLock = Any()
 
     // Direct 1-to-1 stream routing maps
-    private data class DirectRoute(val peerId: String, val peerStreamId: String, val clientStreamId: String)
+    private class DirectRoute(val peerId: String, val peerStreamId: String, val clientStreamId: String) {
+        val receivedFirstFrame = AtomicBoolean(false)
+    }
     private val directByClient = ConcurrentHashMap<String, DirectRoute>()
     private val directByPeerKey = ConcurrentHashMap<String, DirectRoute>() // "$peerId:$peerStreamId"
 
@@ -665,6 +671,89 @@ class PeerMeshMuxSocket(
             updatePeerState(peer.id, PeerConnectionState.CONNECTING)
         }
         connectPeer(peer, attempt = 0)
+    }
+
+    /**
+     * Called on an actual OS network handoff (Wi-Fi <-> 5G or network recovery):
+     * nudges offline peers and silently recycles any idle CONNECTED peer whose socket may have
+     * become half-open over the old network interface, without touching actively streaming peers.
+     */
+    fun onNetworkChanged(staleThresholdMs: Long = DEFAULT_NETWORK_STALE_MS) {
+        if (closed.get() || !started.get()) return
+        val now = System.currentTimeMillis()
+        for (peer in peers) {
+            if (socketStates[peer.id] != PeerConnectionState.CONNECTED) {
+                nudgePeer(peer.id)
+            } else {
+                val lastInbound = lastPeerInboundMs[peer.id] ?: 0L
+                if (now - lastInbound >= staleThresholdMs) {
+                    forceReconnectPeer(peer.id)
+                }
+            }
+        }
+    }
+
+    /**
+     * Tears down a suspected half-open zombie socket for [peerId] and immediately dials a fresh
+     * replacement inside the silent offline-grace window so the UI does not flash offline.
+     */
+    fun forceReconnectPeer(peerId: String) {
+        if (closed.get() || !started.get()) return
+        val peer = peers.firstOrNull { it.id == peerId } ?: return
+        peerReconnectJobs.remove(peer.id)?.cancel()
+        val oldSocket = peerSockets.remove(peer.id)
+        eventsPeerStreams.remove(peer.id)
+        workspacePeerStreams.remove(peer.id)
+        controlPeerStreams.remove(peer.id)
+        cancelPeerDirectWatchdogs(peer.id)
+
+        // Move any active direct streams on this peer into pendingDirectOpens so they re-attach
+        // cleanly once the replacement socket opens.
+        val activeRoutes = directByClient.values.filter { it.peerId == peer.id }
+        for (route in activeRoutes) {
+            directByClient.remove(route.clientStreamId)
+            directByPeerKey.remove("${route.peerId}:${route.peerStreamId}")
+            emitToClient(buildJsonObject {
+                put("type", "error")
+                put("streamId", route.clientStreamId)
+                put("error", buildJsonObject {
+                    put("code", "peer-mesh/host-disconnected")
+                    put("message", "${peer.label} reconnecting")
+                })
+            })
+        }
+
+        // Keep UI badge stable during silent reconnect when this peer was previously connected.
+        val graceMs = if (backgroundMode) offlineGraceBackgroundMs else offlineGraceForegroundMs
+        if (peer.id in everConnectedPeers && graceMs > 0L && peerStates[peer.id] == PeerConnectionState.CONNECTED) {
+            socketStates[peer.id] = PeerConnectionState.CONNECTING
+            if (!offlineGraceJobs.containsKey(peer.id)) {
+                offlineGraceJobs[peer.id] = scope.launch {
+                    delay(graceMs)
+                    if (closed.get()) return@launch
+                    if (socketStates[peer.id] != PeerConnectionState.CONNECTED) {
+                        commitPeerOffline(peer)
+                    }
+                }
+            }
+        } else {
+            socketStates[peer.id] = PeerConnectionState.CONNECTING
+            if (peerStates[peer.id] == PeerConnectionState.OFFLINE) {
+                updatePeerState(peer.id, PeerConnectionState.CONNECTING)
+            }
+        }
+
+        runCatching { oldSocket?.close() }
+        connectPeer(peer, attempt = 0)
+    }
+
+    private fun cancelPeerDirectWatchdogs(peerId: String) {
+        val prefix = "$peerId:"
+        for (key in directOpenWatchdogs.keys.toList()) {
+            if (key.startsWith(prefix)) {
+                directOpenWatchdogs.remove(key)?.cancel()
+            }
+        }
     }
 
     override fun start() {
@@ -724,9 +813,16 @@ class PeerMeshMuxSocket(
 
     private fun connectPeer(peer: PeerEndpoint, attempt: Int) {
         if (closed.get()) return
+        val socketHolder = java.util.concurrent.atomic.AtomicReference<MuxSocket?>(null)
         val peerSink = object : WsChannelSink {
+            private fun isCurrentSocket(): Boolean {
+                val mine = socketHolder.get() ?: return false
+                return peerSockets[peer.id] === mine
+            }
+
             override fun onOpen() {
-                if (closed.get()) return
+                if (closed.get() || !isCurrentSocket()) return
+                lastPeerInboundMs[peer.id] = System.currentTimeMillis()
                 offlineGraceJobs.remove(peer.id)?.cancel()
                 peerInitialFailed.remove(peer.id)
                 everConnectedPeers.add(peer.id)
@@ -747,16 +843,18 @@ class PeerMeshMuxSocket(
             }
 
             override fun onMessage(text: String) {
-                if (closed.get()) return
+                if (closed.get() || !isCurrentSocket()) return
+                lastPeerInboundMs[peer.id] = System.currentTimeMillis()
                 handlePeerMessage(peer, text)
             }
 
             override fun onClosed(cause: Throwable?) {
-                if (closed.get()) return
-                peerSockets.remove(peer.id)
+                if (closed.get() || !isCurrentSocket()) return
+                peerSockets.remove(peer.id, socketHolder.get())
                 eventsPeerStreams.remove(peer.id)
                 workspacePeerStreams.remove(peer.id)
                 controlPeerStreams.remove(peer.id)
+                cancelPeerDirectWatchdogs(peer.id)
 
                 // Fail any active direct streams owned by this peer cleanly (other peers stay untouched!)
                 val dropped = directByClient.values.filter { it.peerId == peer.id }
@@ -819,7 +917,11 @@ class PeerMeshMuxSocket(
             authorization = if (peer.bearerToken.isNotBlank()) "Bearer ${peer.bearerToken}" else null,
             extraHeaders = LOCAL_SCOPE_HEADERS,
         )
-        peerSockets[peer.id] = socket
+        socketHolder.set(socket)
+        val previous = peerSockets.put(peer.id, socket)
+        if (previous != null && previous !== socket) {
+            runCatching { previous.close() }
+        }
         socket.start()
     }
 
@@ -931,8 +1033,11 @@ class PeerMeshMuxSocket(
                         for (list in pendingDirectOpens.values) {
                             synchronized(list) { list.removeAll { it.clientStreamId == clientStreamId } }
                         }
+                        retriedDirectStreamIds.remove(clientStreamId)
                         val route = directByClient.remove(clientStreamId) ?: return true
-                        directByPeerKey.remove("${route.peerId}:${route.peerStreamId}")
+                        val pKey = "${route.peerId}:${route.peerStreamId}"
+                        directOpenWatchdogs.remove(pKey)?.cancel()
+                        directByPeerKey.remove(pKey)
                         sendToPeer(route.peerId, buildJsonObject { put("type", "cancel"); put("streamId", route.peerStreamId) })
                     }
                 }
@@ -1040,9 +1145,10 @@ class PeerMeshMuxSocket(
         payload: JsonElement?,
     ): Boolean {
         val pSid = "d-${nextPeerStreamId.getAndIncrement()}"
+        val pKey = "${targetPeer.id}:$pSid"
         val route = DirectRoute(targetPeer.id, pSid, clientStreamId)
         directByClient[clientStreamId] = route
-        directByPeerKey["${targetPeer.id}:$pSid"] = route
+        directByPeerKey[pKey] = route
         val strippedPayload = payload?.let { PeerMeshIds.stripHostIds(it, targetPeer.id) }
         val openMsg = buildJsonObject {
             put("type", "open")
@@ -1050,7 +1156,46 @@ class PeerMeshMuxSocket(
             put("endpoint", endpoint)
             if (strippedPayload != null) put("payload", strippedPayload)
         }
-        return sendToPeer(targetPeer.id, openMsg)
+        val sent = sendToPeer(targetPeer.id, openMsg)
+        if (!sent) {
+            directByClient.remove(clientStreamId, route)
+            directByPeerKey.remove(pKey, route)
+            return false
+        }
+        // Guard against half-open zombie WebSockets over embedded tsnet: if a direct stream
+        // receives zero frames within directOpenTimeoutMs, recycle the peer's socket silently
+        // and replay the open once on the fresh connection instead of hanging on a skeleton.
+        if (directOpenTimeoutMs > 0L && !route.receivedFirstFrame.get()) {
+            val job = scope.launch {
+                delay(directOpenTimeoutMs)
+                if (closed.get() || route.receivedFirstFrame.get()) return@launch
+                if (directByPeerKey[pKey] !== route) return@launch
+                directOpenWatchdogs.remove(pKey)
+                directByClient.remove(clientStreamId, route)
+                directByPeerKey.remove(pKey, route)
+                if (retriedDirectStreamIds.add(clientStreamId)) {
+                    val list = pendingDirectOpens.computeIfAbsent(targetPeer.id) { mutableListOf() }
+                    synchronized(list) { list.add(PendingDirectOpen(clientStreamId, endpoint, payload)) }
+                    forceReconnectPeer(targetPeer.id)
+                } else {
+                    retriedDirectStreamIds.remove(clientStreamId)
+                    emitToClient(buildJsonObject {
+                        put("type", "error")
+                        put("streamId", clientStreamId)
+                        put("error", buildJsonObject {
+                            put("code", "peer-mesh/stream-timeout")
+                            put("message", "${targetPeer.label} stream timed out")
+                        })
+                    })
+                }
+            }
+            directOpenWatchdogs[pKey] = job
+            if (route.receivedFirstFrame.get()) {
+                directOpenWatchdogs.remove(pKey, job)
+                job.cancel()
+            }
+        }
+        return true
     }
 
     private fun handlePeerMessage(peer: PeerEndpoint, text: String) {
@@ -1131,7 +1276,11 @@ class PeerMeshMuxSocket(
         }
 
         // 4. Direct 1-to-1 stream
-        val route = directByPeerKey["${peer.id}:$peerStreamId"] ?: return
+        val pKey = "${peer.id}:$peerStreamId"
+        val route = directByPeerKey[pKey] ?: return
+        route.receivedFirstFrame.set(true)
+        directOpenWatchdogs.remove(pKey)?.cancel()
+        retriedDirectStreamIds.remove(route.clientStreamId)
         when (type) {
             "item" -> {
                 val value = msg["value"] ?: return
@@ -1144,7 +1293,7 @@ class PeerMeshMuxSocket(
             }
             "end", "error" -> {
                 directByClient.remove(route.clientStreamId)
-                directByPeerKey.remove("${peer.id}:$peerStreamId")
+                directByPeerKey.remove(pKey)
                 emitToClient(JsonObject(msg + ("streamId" to JsonPrimitive(route.clientStreamId))))
             }
         }
@@ -1285,6 +1434,9 @@ class PeerMeshMuxSocket(
         if (!closed.compareAndSet(false, true)) return
         for (job in offlineGraceJobs.values) job.cancel()
         offlineGraceJobs.clear()
+        for (job in directOpenWatchdogs.values) job.cancel()
+        directOpenWatchdogs.clear()
+        retriedDirectStreamIds.clear()
         pendingDirectOpens.clear()
         for (job in peerReconnectJobs.values) job.cancel()
         peerReconnectJobs.clear()
@@ -1300,5 +1452,7 @@ class PeerMeshMuxSocket(
     private companion object {
         const val DEFAULT_OFFLINE_GRACE_FOREGROUND_MS = 4_500L
         const val DEFAULT_OFFLINE_GRACE_BACKGROUND_MS = 12_000L
+        const val DEFAULT_DIRECT_OPEN_TIMEOUT_MS = 5_000L
+        const val DEFAULT_NETWORK_STALE_MS = 8_000L
     }
 }

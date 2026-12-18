@@ -742,4 +742,72 @@ class PeerMeshTest {
             mesh.close()
         }
     }
+
+    @Test
+    fun `PeerMeshMuxSocket recycles half-open zombie socket on stalled session_follow and ignores stale onClosed`() = runBlocking {
+        val peers = listOf(PeerEndpoint("laptop", "Laptop", "https://laptop.ts.net:58942", "tok"))
+        val transitions = java.util.concurrent.CopyOnWriteArrayList<Pair<String, PeerConnectionState>>()
+        val clientReceived = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val socketsByAttempt = java.util.concurrent.ConcurrentHashMap<Int, WsChannelSink>()
+        val sentByAttempt = java.util.concurrent.ConcurrentHashMap<Int, MutableList<String>>()
+        val attemptCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val mesh = PeerMeshMuxSocket(
+            peers = peers,
+            client = OkHttpClient(),
+            sink = object : WsChannelSink {
+                override fun onOpen() {}
+                override fun onMessage(text: String) { clientReceived.add(text) }
+                override fun onClosed(cause: Throwable?) {}
+            },
+            onPeerStateChange = { id, st -> transitions.add(id to st) },
+            offlineGraceForegroundMs = 1_500L,
+            directOpenTimeoutMs = 200L,
+            socketFactory = { _, sink ->
+                val attempt = attemptCounter.incrementAndGet()
+                socketsByAttempt[attempt] = sink
+                val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+                sentByAttempt[attempt] = sent
+                object : MuxSocket {
+                    override fun start() {
+                        sink.onOpen()
+                    }
+                    override fun send(text: String): Boolean {
+                        sent.add(text)
+                        // Attempt 1 is a silent half-open zombie: swallows session/follow forever.
+                        // Attempt 2 is healthy and replies immediately with a snapshot frame.
+                        if (attempt == 2 && text.contains("session/follow")) {
+                            val req = WireJson.parseToJsonElement(text).jsonObject
+                            val sid = req["streamId"]!!.jsonPrimitive.content
+                            sink.onMessage("""{"type":"item","streamId":"$sid","value":{"type":"snapshot","cursor":5}}""")
+                        }
+                        return true
+                    }
+                    override fun close() {}
+                }
+            },
+        )
+        try {
+            mesh.start()
+            assertEquals(1, attemptCounter.get())
+            assertEquals(PeerConnectionState.CONNECTED, transitions.last().second)
+
+            // Open session/follow on the zombie socket -> watchdog fires after 200ms, recycles silently, replays on attempt 2
+            mesh.send("""{"type":"open","streamId":"f1","endpoint":"session/follow","payload":{"args":{"sessionId":"s1__laptop"}}}""")
+            kotlinx.coroutines.delay(500L)
+
+            assertEquals("Watchdog must trigger replacement socket", 2, attemptCounter.get())
+            assertTrue("Replacement socket must receive replayed session/follow", sentByAttempt[2]!!.any { it.contains("session/follow") })
+            assertTrue("Client must receive snapshot seamlessly", clientReceived.any { it.contains("\"streamId\":\"f1\"") && it.contains("\"cursor\":5") })
+            assertTrue("Silent recycle must not flash OFFLINE", transitions.none { it.second == PeerConnectionState.OFFLINE })
+
+            // Stale onClosed from attempt 1 arriving late must be ignored and never kill attempt 2
+            socketsByAttempt[1]!!.onClosed(RuntimeException("stale zombie close"))
+            kotlinx.coroutines.delay(100L)
+            assertEquals("Stale socket close must not trigger attempt 3", 2, attemptCounter.get())
+            assertEquals(PeerConnectionState.CONNECTED, transitions.last().second)
+        } finally {
+            mesh.close()
+        }
+    }
 }

@@ -373,7 +373,7 @@ class ConnectionManager @Inject constructor(
                 runCatching { tailnetManager.refresh() }
             }
             loop?.nudgeNow()
-            peerMeshManager.nudgeOfflinePeers()
+            peerMeshManager.onNetworkChanged()
             if (startedActivities.visible) {
                 onWakeCallback?.invoke()
             }

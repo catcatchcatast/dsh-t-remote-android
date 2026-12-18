@@ -74,6 +74,10 @@ class PeerMeshManager @Inject constructor(
         activeMuxRef.get()?.nudgeOfflinePeers()
     }
 
+    fun onNetworkChanged() {
+        activeMuxRef.get()?.onNetworkChanged()
+    }
+
     fun clearAllPeers() {
         peerClientIds.clear()
         _peerHomes.value = emptyMap()
@@ -311,11 +315,11 @@ class PeerMeshManager @Inject constructor(
         sink: WsChannelSink,
     ): MuxSocket {
         val activePeers = effectivePeers()
-        // Disable aggressive client-side pingInterval kill on WebSockets: official DSH gateways
-        // send server-side Pings every 30s with tolerant missed-heartbeat handling, while OkHttp's
-        // client pingInterval tears down the whole socket on a single delayed mobile/Tailnet Pong.
+        // Use a balanced 20s client pingInterval on peer WebSockets: gives mobile/Tailnet Pongs
+        // a full 20s tolerance (avoiding false disconnects on brief jitter) while guaranteeing
+        // half-open zombie sockets over loopback tsnet are detected and silently recycled within 20-40s.
         val wsClient = client.newBuilder()
-            .pingInterval(0, java.util.concurrent.TimeUnit.SECONDS)
+            .pingInterval(20, java.util.concurrent.TimeUnit.SECONDS)
             .build()
         val mux = PeerMeshMuxSocket(
             peers = activePeers,

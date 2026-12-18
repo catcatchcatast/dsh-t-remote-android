@@ -569,7 +569,10 @@ class SessionStore(
             val reopen = synchronized(lock) {
                 val sid = currentId ?: return@synchronized null
                 val open = openCount
-                val deadFollow = followJob == null || followJob?.isActive != true || currentFollowGap
+                val deadFollow = followJob == null ||
+                    followJob?.isActive != true ||
+                    currentFollowGap ||
+                    _currentConversation.value?.sessionId != sid
                 if (deadFollow) sid to open else null
             }
             if (reopen != null) {
