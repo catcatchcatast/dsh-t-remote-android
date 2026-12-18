@@ -501,7 +501,13 @@ fun ChatScreen(
     var a2uiFullscreen by remember(composer.key) { mutableStateOf<A2uiSurfacePayload?>(null) }
     val handleA2uiAction: (A2uiActionRequest) -> Unit = { request ->
         if (request.payload.isAsk) {
-            actions.send(buildA2uiAskAnswerCommand(request))
+            val cmd = buildA2uiAskAnswerCommand(request)
+            val targetId = composer.key.sessionId
+            val targetHost = composer.key.host
+            scope.launch {
+                val outcome = store.runCommand(cmd, emptyList(), targetId, targetHost)
+                actions.report(outcome)
+            }
         } else if (request.promptText.isNotBlank()) {
             actions.send(request.promptText)
         }

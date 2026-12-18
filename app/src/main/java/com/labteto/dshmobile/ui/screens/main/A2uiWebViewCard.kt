@@ -52,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -81,6 +82,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private const val A2UI_HOST_URL = "https://appassets.androidplatform.net/assets/a2ui/host.html"
 private val bridgeJson = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -288,11 +290,14 @@ private fun A2uiWebViewSurface(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val colors = DsTheme.colors
     val isDark = DsTheme.isDark
+    val isDock = !fullscreen && payload.placement == A2uiPlacement.Dock
+    val maxDockBodyDp = (screenHeightDp * 0.48f).roundToInt().coerceIn(220, 440)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var ready by remember(payload.key, fullscreen) { mutableStateOf(false) }
-    var measuredHeightDp by remember(payload.key, fullscreen) { mutableIntStateOf(if (fullscreen) 0 else 120) }
+    var ready by remember(payload.key, fullscreen, isDock) { mutableStateOf(false) }
+    var measuredHeightDp by remember(payload.key, fullscreen, isDock) { mutableIntStateOf(if (fullscreen) 0 else 120) }
 
     val latestPayload = remember { mutableStateOf(payload) }
     latestPayload.value = payload
@@ -307,12 +312,12 @@ private fun A2uiWebViewSurface(
             .build()
     }
 
-    val webView = remember(context, payload.key, fullscreen) {
-        A2uiTouchWebView(context, allowVerticalParentScroll = !fullscreen).apply {
+    val webView = remember(context, payload.key, fullscreen, isDock) {
+        A2uiTouchWebView(context, allowVerticalParentScroll = !fullscreen && !isDock).apply {
             setBackgroundColor(AndroidColor.TRANSPARENT)
-            isVerticalScrollBarEnabled = fullscreen
+            isVerticalScrollBarEnabled = fullscreen || isDock
             isHorizontalScrollBarEnabled = true
-            overScrollMode = WebView.OVER_SCROLL_NEVER
+            overScrollMode = if (fullscreen || isDock) WebView.OVER_SCROLL_IF_CONTENT_SCROLLS else WebView.OVER_SCROLL_NEVER
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -430,9 +435,14 @@ private fun A2uiWebViewSurface(
         buildA2uiRenderPayloadJson(payload, sessionId, fullscreen)
     }
 
-    LaunchedEffect(ready, isDark, themeTokensJson, fullscreen) {
+    val modeStr = when {
+        fullscreen -> "fullscreen"
+        isDock -> "dock"
+        else -> "inline"
+    }
+    LaunchedEffect(ready, isDark, themeTokensJson, modeStr) {
         if (!ready) return@LaunchedEffect
-        webView.evaluateJavascript("window.setA2uiMode($fullscreen);", null)
+        webView.evaluateJavascript("window.setA2uiMode('$modeStr');", null)
         webView.evaluateJavascript("window.setA2uiTheme($isDark, $themeTokensJson, 'zh');", null)
     }
 
@@ -441,16 +451,20 @@ private fun A2uiWebViewSurface(
         webView.evaluateJavascript("window.renderA2ui($renderPayloadJson);", null)
     }
 
+    val effectiveHeightDp = if (isDock) measuredHeightDp.coerceAtMost(maxDockBodyDp) else measuredHeightDp
     Box(
         modifier = if (fullscreen) {
             modifier
         } else {
-            modifier.height(measuredHeightDp.dp)
+            modifier.height(effectiveHeightDp.dp)
         },
     ) {
         key(webView) {
             AndroidView(
                 factory = { webView },
+                update = { view ->
+                    if (view.measuredHeight != 0) view.invalidate()
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -503,6 +517,17 @@ private class A2uiTouchWebView(
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     decided = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+        } else {
+            // Dock & fullscreen WebViews scroll internally in both axes; keep parent containers
+            // (drawer swipe / outer boxes) from stealing drags or taps inside the card.
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     parent?.requestDisallowInterceptTouchEvent(false)
                 }
             }

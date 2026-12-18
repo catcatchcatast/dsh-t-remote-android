@@ -69,11 +69,19 @@
       padding: 10px 10px 12px;
     }
 
+    body.mode-dock {
+      padding: 10px 10px 18px;
+      background: var(--dsw-alias-bg-layer-1);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
     body.mode-fullscreen {
       min-height: 100vh;
       padding: 12px;
       background: var(--dsw-alias-bg-base);
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
     }
 
     #root {
@@ -268,9 +276,15 @@
         }
       }
 
-      window.setA2uiMode = function (fullscreen) {
-        document.body.classList.toggle('mode-fullscreen', !!fullscreen);
-        document.body.classList.toggle('mode-inline', !fullscreen);
+      window.setA2uiMode = function (modeOrFullscreen) {
+        const mode = typeof modeOrFullscreen === 'string'
+          ? modeOrFullscreen
+          : (modeOrFullscreen ? 'fullscreen' : 'inline');
+        const isFullscreen = mode === 'fullscreen';
+        const isDock = mode === 'dock';
+        document.body.classList.toggle('mode-fullscreen', isFullscreen);
+        document.body.classList.toggle('mode-dock', isDock);
+        document.body.classList.toggle('mode-inline', !isFullscreen && !isDock);
         lastReportedHeight = 0;
         scheduleResizeReport();
       };
