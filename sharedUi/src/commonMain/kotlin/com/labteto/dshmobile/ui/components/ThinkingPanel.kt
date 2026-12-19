@@ -55,14 +55,14 @@ fun ThinkingPanel(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 32.dp)
+                .heightIn(min = 24.dp)
                 .clickable(role = Role.Button) {
                     haptics.tap()
                     onToggle()
                 }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 FeatherIcons.ChevronRight,

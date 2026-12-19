@@ -375,16 +375,41 @@ fun ContextGroupRow(nodes: List<ChatNode>, context: ChatNodeContext) {
     var expanded by remember(nodes.first().seq) { mutableStateOf(false) }
     val colors = DsTheme.colors
     Column(Modifier.fillMaxWidth().clip(DsShapes.block).background(colors.bgLayer1)
-        .border(1.dp, colors.borderL2, DsShapes.block)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button) { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(FeatherIcons.Layers, null, Modifier.size(14.dp), tint = colors.labelCaption)
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(Res.string.chat_context_title) + " · " + nodes.size, style = DsType.small13, color = colors.labelTertiary)
+        .border(1.dp, colors.borderL1, DsShapes.block)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp)
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                FeatherIcons.ChevronRight,
+                null,
+                Modifier.size(12.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f },
+                tint = colors.labelTertiary,
+            )
+            Icon(FeatherIcons.Layers, null, Modifier.size(13.dp), tint = colors.labelTertiary)
+            Text(
+                stringResource(Res.string.chat_context_title) + " · " + nodes.size,
+                style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                color = colors.labelSecondary,
+            )
             Spacer(Modifier.weight(1f))
-            Icon(FeatherIcons.ChevronRight, null, Modifier.size(14.dp).graphicsLayer { rotationZ = if (expanded) 90f else 0f }, tint = colors.labelCaption)
         }
-        if (expanded) Column(Modifier.padding(8.dp)) { nodes.forEach { key(it.seq) { ChatNodeItem(it, context) } } }
+        if (expanded) {
+            WorkScrollBox(
+                autoFollowBottom = false,
+                framedWhenScrollable = false,
+                fadeColor = colors.bgLayer1,
+            ) {
+                Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    nodes.forEach { key(it.seq) { ChatNodeItem(it, context) } }
+                }
+            }
+        }
     }
 }
 

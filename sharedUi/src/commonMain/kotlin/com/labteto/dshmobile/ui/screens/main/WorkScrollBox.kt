@@ -59,9 +59,9 @@ internal val LocalInsideWorkScrollBox = compositionLocalOf { false }
 internal fun isWorkWindowMember(row: TranscriptRow): Boolean = when (row) {
     is TranscriptRow.Tools -> true
     is TranscriptRow.Process -> true
+    is TranscriptRow.Context -> true
     is TranscriptRow.Message -> (row.node as? AssistantMessageNode)?.plainText?.isBlank() == true
     is TranscriptRow.A2ui -> false
-    is TranscriptRow.Context -> false
     is TranscriptRow.WorkWindow -> true
 }
 
