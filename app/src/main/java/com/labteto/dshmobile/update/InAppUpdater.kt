@@ -317,7 +317,7 @@ class InAppUpdater @Inject constructor(
             verify(update)
             return
         }
-        val policy = feeds.current().policy
+        val policy = feeds.downloadPolicy()
         val expected = apk.size.takeIf { it > 0 }
         var failures = 0
         var lastDone = store.bytesOnDisk(version)
@@ -397,7 +397,7 @@ class InAppUpdater @Inject constructor(
             return
         }
         val text = try {
-            downloader.fetchText(sumsUrl, feeds.current().policy)
+            downloader.fetchText(sumsUrl, feeds.downloadPolicy())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (refused: DownloadException.HostRefused) {

@@ -24,6 +24,29 @@ class UpdatePolicyTest {
     }
 
     @Test
+    fun `domestic mirror and combined default policy allow catcatchcatast_cn and GitHub over https only`() {
+        listOf(
+            "https://catcatchcatast.cn/dsh-mobile/latest.json",
+            "https://catcatchcatast.cn/dsh-mobile/v0.25.4/app-release.apk",
+            "https://catcatchcatast.cn/dsh-mobile/v0.25.4/SHA256SUMS.txt",
+        ).forEach {
+            assertTrue(it, DownloadHostPolicy.Mirror.allowsUrl(it))
+            assertTrue(it, DownloadHostPolicy.Default.allowsUrl(it))
+        }
+        assertTrue(DownloadHostPolicy.Default.allowsUrl("https://api.github.com/repos/catcatchcatast/dsh-t-remote-android/releases/latest"))
+        assertTrue(DownloadHostPolicy.Default.allowsUrl("https://release-assets.githubusercontent.com/asset?sig=1"))
+        listOf(
+            "http://catcatchcatast.cn/dsh-mobile/latest.json",
+            "https://catcatchcatast.cn:8443/dsh-mobile/latest.json",
+            "https://catcatchcatast.cn.evil.com/app-release.apk",
+            "https://user:pass@catcatchcatast.cn/dsh-mobile/app-release.apk",
+        ).forEach {
+            assertFalse(it, DownloadHostPolicy.Mirror.allowsUrl(it))
+            assertFalse(it, DownloadHostPolicy.Default.allowsUrl(it))
+        }
+    }
+
+    @Test
     fun `anything else is refused`() {
         listOf(
             "http://github.com/catcatchcatast/dsh-t-remote-android/releases/download/v1/app-release.apk",

@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -123,6 +124,13 @@ class UpdateChecker @Inject constructor(
     private val feeds: UpdateFeedSource,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val checkClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(CHECK_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(CHECK_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .callTimeout(CHECK_CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val _available = MutableStateFlow<AvailableUpdate?>(null)
 
@@ -175,25 +183,51 @@ class UpdateChecker @Inject constructor(
     suspend fun checkInBackground(currentVersion: String): CheckOutcome = check(currentVersion, ignoreDismissed = false)
 
     private suspend fun check(currentVersion: String, ignoreDismissed: Boolean): CheckOutcome {
-        val feed = feeds.current()
-        val release = fetchLatest(feed) ?: return CheckOutcome.Unreachable
-        val version = release.tagName.trim().removePrefix("v")
-        if (version.isEmpty() || !isNewerVersion(version, currentVersion)) {
+        val candidates = feeds.candidates()
+        var anyReachable = false
+        var bestUpToDate: String? = null
+        var bestNewer: AvailableUpdate? = null
+
+        for (feed in candidates) {
+            val release = fetchLatest(feed) ?: continue
+            anyReachable = true
+            val version = release.tagName.trim().removePrefix("v")
+            if (version.isEmpty() || !isNewerVersion(version, currentVersion)) {
+                if (version.isNotEmpty() && (bestUpToDate == null || isNewerVersion(version, bestUpToDate))) {
+                    bestUpToDate = version
+                }
+                continue
+            }
+            val (apk, checksums) = pickReleaseAssets(
+                release.assets.map { ReleaseAsset(it.name, it.downloadUrl, it.size) },
+                allowed = { feed.policy.allowsUrl(it) },
+            )
+            val pageUrl = release.htmlUrl.takeIf { it.startsWith("https://") || feed.policy.allowsUrl(it) }
+                ?: feed.releasesPageUrl
+            val candidate = AvailableUpdate(version, pageUrl, apk, checksums, trimNotes(release.body))
+            if (bestNewer == null ||
+                isNewerVersion(candidate.version, bestNewer.version) ||
+                (bestNewer.apk == null && candidate.apk != null && candidate.version == bestNewer.version)
+            ) {
+                bestNewer = candidate
+            }
+            // Fast path: the highest-priority reachable feed already has a newer release with an APK,
+            // so return immediately instead of waiting on a secondary feed that may be blocked.
+            if (bestNewer.apk != null) break
+        }
+
+        val update = bestNewer
+        if (update == null) {
+            if (!anyReachable) return CheckOutcome.Unreachable
             _available.value = null
             _latest.value = null
-            return CheckOutcome.UpToDate(version.ifEmpty { currentVersion })
+            return CheckOutcome.UpToDate(bestUpToDate ?: currentVersion)
         }
-        val (apk, checksums) = pickReleaseAssets(
-            release.assets.map { ReleaseAsset(it.name, it.downloadUrl, it.size) },
-            allowed = { feed.policy.allowsUrl(it) },
-        )
-        val pageUrl = release.htmlUrl.takeIf { it.startsWith("https://") || feed.policy.allowsUrl(it) }
-            ?: feed.releasesPageUrl
-        val update = AvailableUpdate(version, pageUrl, apk, checksums, trimNotes(release.body))
+
         _latest.value = update
         if (!ignoreDismissed) {
             val dismissed = runCatching { hostsStore.settingsOnce().dismissedUpdate }.getOrNull()
-            if (dismissed == version) return CheckOutcome.Dismissed(version)
+            if (dismissed == update.version) return CheckOutcome.Dismissed(update.version)
         }
         _available.value = update
         return CheckOutcome.Available(update)
@@ -218,13 +252,18 @@ class UpdateChecker @Inject constructor(
 
     private suspend fun fetchLatest(feed: UpdateFeed): GithubRelease? = withContext(Dispatchers.IO) {
         if (!feed.policy.allowsUrl(feed.latestReleaseUrl)) return@withContext null
+        val accept = if (feed.latestReleaseUrl.contains("api.github.com")) {
+            "application/vnd.github+json"
+        } else {
+            "application/json"
+        }
         val request = Request.Builder()
             .url(feed.latestReleaseUrl)
-            .header("Accept", "application/vnd.github+json")
+            .header("Accept", accept)
             .get()
             .build()
         runCatching {
-            client.newCall(request).execute().use { response ->
+            checkClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use null
                 val body = response.body?.string() ?: return@use null
                 json.decodeFromString(GithubRelease.serializer(), body)
@@ -243,5 +282,8 @@ class UpdateChecker @Inject constructor(
     internal companion object {
         /** Six hours: often enough to notice a release the same day, rare enough to be free. */
         const val AUTO_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
+        private const val CHECK_CONNECT_TIMEOUT_SEC = 8L
+        private const val CHECK_READ_TIMEOUT_SEC = 10L
+        private const val CHECK_CALL_TIMEOUT_SEC = 12L
     }
 }

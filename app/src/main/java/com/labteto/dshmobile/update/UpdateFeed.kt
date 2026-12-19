@@ -32,9 +32,22 @@ fun interface DownloadHostPolicy {
             "github-releases.githubusercontent.com",
         )
 
+        /** Domestic static mirror hosting `latest.json`, `app-release.apk` and `SHA256SUMS.txt`. */
+        const val MIRROR_HOST: String = "catcatchcatast.cn"
+
         val GitHub = DownloadHostPolicy { url ->
             url.isHttps && url.port == 443 && url.host in GITHUB_HOSTS &&
                 url.username.isEmpty() && url.password.isEmpty()
+        }
+
+        val Mirror = DownloadHostPolicy { url ->
+            url.isHttps && url.port == 443 && url.host == MIRROR_HOST &&
+                url.username.isEmpty() && url.password.isEmpty()
+        }
+
+        /** Combined policy allowing verified HTTPS downloads from either the domestic mirror or GitHub. */
+        val Default = DownloadHostPolicy { url ->
+            Mirror.allows(url) || GitHub.allows(url)
         }
     }
 }
@@ -51,29 +64,51 @@ data class UpdateFeed(
     companion object {
         const val REPO = "catcatchcatast/dsh-t-remote-android"
 
+        val Mirror = UpdateFeed(
+            latestReleaseUrl = "https://${DownloadHostPolicy.MIRROR_HOST}/dsh-mobile/latest.json",
+            releasesPageUrl = "https://gitee.com/$REPO/releases",
+            policy = DownloadHostPolicy.Mirror,
+        )
+
         val GitHub = UpdateFeed(
             latestReleaseUrl = "https://api.github.com/repos/$REPO/releases/latest",
             releasesPageUrl = "https://github.com/$REPO/releases/latest",
             policy = DownloadHostPolicy.GitHub,
         )
+
+        /** Domestic mirror first for fast China connectivity; GitHub as automatic fallback. */
+        val DefaultCandidates: List<UpdateFeed> = listOf(Mirror, GitHub)
     }
 }
 
 /** The feed to use right now. An interface so the checker can be driven by a fake in tests. */
 fun interface UpdateFeedSource {
     fun current(): UpdateFeed
+
+    /** Ordered list of feeds to try during update checks. */
+    fun candidates(): List<UpdateFeed> = listOf(current())
+
+    /** Host allowlist applied when downloading an APK or its checksums from any candidate feed. */
+    fun downloadPolicy(): DownloadHostPolicy = current().policy
 }
 
 /**
- * GitHub, unless a debug build was pointed at a local test feed.
+ * Domestic mirror (`catcatchcatast.cn`) with automatic fallback to GitHub, unless a debug build
+ * was pointed at a local test feed.
  *
  * `UpdateFeedOverride` has two implementations: the one in `src/debug` reads a file a developer
  * puts in the app's private storage (see its documentation), and the one in `src/release` always
- * answers null, so a release build has no way to fetch updates from anywhere but GitHub.
+ * answers null, so a release build can only fetch updates from the built-in mirror or GitHub.
  */
 @Singleton
 class DefaultUpdateFeedSource @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : UpdateFeedSource {
-    override fun current(): UpdateFeed = UpdateFeedOverride.read(context) ?: UpdateFeed.GitHub
+    override fun current(): UpdateFeed = UpdateFeedOverride.read(context) ?: UpdateFeed.Mirror
+
+    override fun candidates(): List<UpdateFeed> =
+        UpdateFeedOverride.read(context)?.let(::listOf) ?: UpdateFeed.DefaultCandidates
+
+    override fun downloadPolicy(): DownloadHostPolicy =
+        UpdateFeedOverride.read(context)?.policy ?: DownloadHostPolicy.Default
 }
