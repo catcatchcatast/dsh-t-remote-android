@@ -108,8 +108,10 @@ internal fun coalesceWorkWindows(rows: List<TranscriptRow>): List<TranscriptRow>
  *   with no extra chrome and leaves vertical scroll gestures disabled so outer [LazyColumn] drags
  *   never stall.
  * - Once content exceeds [maxHeight] (`scrollState.maxValue > 0`), caps height at [maxHeight],
- *   activates vertical scrolling, draws a right-edge scrollbar track + thumb with subtle top/bottom
- *   fade edges, and optionally frames the container ([framedWhenScrollable]).
+ *   anchors at the **bottom** by default (`reverseScrolling = true`) so the newest tool rows stay
+ *   visible first without initial flicker or scroll-to-bottom races, draws a right-edge scrollbar
+ *   track + thumb with subtle top/bottom fade edges, and optionally frames the container
+ *   ([framedWhenScrollable]).
  */
 @Composable
 internal fun WorkScrollBox(
@@ -129,20 +131,24 @@ internal fun WorkScrollBox(
     }
 
     val colors = DsTheme.colors
+    // reverseScrolling = true anchors value == 0 at the bottom (newest rows first) and keeps the
+    // viewport pinned to newly appended bottom rows automatically while at value == 0.
     val scrollState = rememberScrollState()
     val isScrollable = scrollState.maxValue > 0
 
-    var pinnedToBottom by remember { mutableStateOf(autoFollowBottom) }
+    // When a running turn appends new rows while the reader is already near the bottom, snap back
+    // to 0 so live progress stays pinned; if they scrolled up to inspect older rows, leave it alone.
+    var pinnedToBottom by remember { mutableStateOf(true) }
     LaunchedEffect(scrollState) {
         snapshotFlow { scrollState.isScrollInProgress }.collect { inProgress ->
             if (!inProgress) {
-                pinnedToBottom = scrollState.maxValue == 0 || (scrollState.maxValue - scrollState.value) <= 36
+                pinnedToBottom = scrollState.value <= 36
             }
         }
     }
     LaunchedEffect(scrollState.maxValue, autoFollowBottom) {
-        if (autoFollowBottom && pinnedToBottom && !scrollState.isScrollInProgress && scrollState.maxValue > 0) {
-            scrollState.scrollTo(scrollState.maxValue)
+        if (autoFollowBottom && pinnedToBottom && !scrollState.isScrollInProgress && scrollState.value != 0) {
+            scrollState.scrollTo(0)
         }
     }
 
@@ -179,7 +185,7 @@ internal fun WorkScrollBox(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxHeight)
-                    .verticalScroll(scrollState, enabled = isScrollable)
+                    .verticalScroll(scrollState, enabled = isScrollable, reverseScrolling = true)
                     .padding(end = if (isScrollable) 10.dp else 0.dp),
             ) {
                 content()
@@ -198,9 +204,11 @@ private fun Modifier.workScrollbarOverlay(
     val maxVal = scrollState.maxValue
     if (maxVal <= 0 || size.height <= 0f) return@drawWithContent
 
-    // Subtle top/bottom fade masks hint that more work steps lie above or below.
+    // With reverseScrolling = true:
+    //   value == 0      -> bottom (newest rows visible; older rows exist above)
+    //   value == maxVal -> top    (oldest rows visible; newer rows exist below)
     val fadeHeight = 12.dp.toPx().coerceAtMost(size.height * 0.2f)
-    if (scrollState.value > 0) {
+    if (scrollState.value < maxVal) {
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(fadeColor.copy(alpha = 0.85f), Color.Transparent),
@@ -211,7 +219,7 @@ private fun Modifier.workScrollbarOverlay(
             size = Size(size.width, fadeHeight),
         )
     }
-    if (scrollState.value < maxVal) {
+    if (scrollState.value > 0) {
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(Color.Transparent, fadeColor.copy(alpha = 0.85f)),
@@ -223,7 +231,7 @@ private fun Modifier.workScrollbarOverlay(
         )
     }
 
-    // Right-edge scrollbar track and proportional thumb.
+    // Right-edge scrollbar track and proportional thumb (1f = bottom, 0f = top).
     val barWidth = 3.dp.toPx()
     val rightInset = 3.dp.toPx()
     val verticalInset = 6.dp.toPx()
@@ -244,8 +252,8 @@ private fun Modifier.workScrollbarOverlay(
     val contentHeight = viewportHeight + maxVal.toFloat()
     val minThumb = 24.dp.toPx().coerceAtMost(trackHeight)
     val thumbHeight = ((viewportHeight / contentHeight) * trackHeight).coerceIn(minThumb, trackHeight)
-    val fraction = (scrollState.value.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
-    val thumbTop = verticalInset + fraction * (trackHeight - thumbHeight)
+    val fractionFromTop = 1f - (scrollState.value.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
+    val thumbTop = verticalInset + fractionFromTop * (trackHeight - thumbHeight)
 
     drawRoundRect(
         color = thumbColor,

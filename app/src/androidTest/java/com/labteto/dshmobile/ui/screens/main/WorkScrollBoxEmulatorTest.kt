@@ -13,7 +13,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.platform.app.InstrumentationRegistry
@@ -225,23 +225,26 @@ class WorkScrollBoxEmulatorTest {
         // Verify A2UI card header is visible and untouched at the bottom.
         compose.onNodeWithText("A2UI 状态回归验证卡", substring = true).assertExists()
 
+        // Default scroll position is anchored at the bottom so newest tool calls appear first.
+        compose.onNodeWithText("module_20", substring = true).assertExists()
+
         saveScreenshot("workscroll_01_capped_with_a2ui.png")
 
-        // Swipe up inside the WorkScrollBox region (between msg1 and msg2) to verify inner scrolling.
+        // Swipe down inside the WorkScrollBox region (between msg1 and msg2) to scroll up to older tools.
         val boxTopPx = with(compose.density) { (msg1Bounds.bottom + 20.dp).toPx() }
         val boxBottomPx = with(compose.density) { (msg2Bounds.top - 20.dp).toPx() }
         compose.onRoot().performTouchInput {
-            swipeUp(
-                startY = boxBottomPx,
-                endY = boxTopPx,
+            swipeDown(
+                startY = boxTopPx,
+                endY = boxBottomPx,
                 durationMillis = 300,
             )
         }
         compose.waitForIdle()
         saveScreenshot("workscroll_02_scrolled_inner.png")
 
-        // Also verify Standard mode expanded ToolGroupRow caps at half-screen.
-        compose.onNodeWithText("module_20", substring = true).assertExists()
+        // After swiping down inside the box, earliest tool call is reachable.
+        compose.onNodeWithText("module_1", substring = true).assertExists()
     }
 
     @Test
