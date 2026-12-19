@@ -52,9 +52,10 @@ fun UpdateDialog(
     ) { granted -> if (granted) onInstallViaTermux?.invoke() }
     val ownState = state.takeIf { it.update?.version == update.version } ?: UpdaterState.Idle
     val idle = ownState == UpdaterState.Idle
-    // Closing an idle dialog declines the release, as it always has; closing one with a download
-    // or an outcome on screen only hides it, so the download goes on and the release is still offered.
-    val dismiss = if (idle) onLater else onHide
+    val ready = ownState is UpdaterState.ReadyToInstall
+    // Closing an idle or ready-to-install dialog declines the popup (the downloaded APK stays
+    // available in Settings → About); closing one with an active download only hides it.
+    val dismiss = if (idle || ready) onLater else onHide
     DsDialog(title = stringResource(R.string.update_available_title), onDismiss = dismiss) {
         Text(
             stringResource(R.string.update_available_body, update.version, BuildConfig.VERSION_NAME),
@@ -65,7 +66,15 @@ fun UpdateDialog(
         // new" then grows below the action instead of pushing it out of sight.
         UpdatePanel(update, ownState, ui, onHide = onHide, feedback = true)
         update.notes?.let { ReleaseNotes(it) }
-        if (idle) {
+        if (ready) {
+            DsButton(
+                text = stringResource(R.string.update_later),
+                onClick = onLater,
+                variant = DsButtonVariant.Ghost,
+                allowWrap = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else if (idle) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(DsSpacing.small)) {
                 if (onInstallViaTermux != null) {
                     DsButton(

@@ -46,9 +46,12 @@ class AppViewModel @Inject constructor(
     /** A newer release to offer, or null. See [UpdateChecker]. */
     val availableUpdate: StateFlow<AvailableUpdate?> = updateChecker.available
 
-    /** Safe to call on every resume: the checker rate-limits itself. */
+    /** Safe to call on every resume: the checker rate-limits itself and silently prefetches on Wi-Fi. */
     fun checkForUpdate(currentVersion: String) {
-        viewModelScope.launch { updateChecker.checkOnce(currentVersion) }
+        viewModelScope.launch {
+            val found = updateChecker.checkOnce(currentVersion)
+            if (found != null) updater.prefetchSilently(found)
+        }
         // The built-in harness's own release check; it rate-limits itself the same way.
         runtimeUpdates.onAppOpen()
     }

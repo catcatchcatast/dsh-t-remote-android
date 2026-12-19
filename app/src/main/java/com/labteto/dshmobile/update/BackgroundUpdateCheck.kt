@@ -25,6 +25,7 @@ internal fun backgroundCheckDue(nowMs: Long, lastRunMs: Long, intervalMs: Long =
 class BackgroundUpdateCheck @Inject constructor(
     private val hostsStore: HostsStore,
     private val checker: UpdateChecker,
+    private val updater: InAppUpdater,
     private val notifications: DshNotifications,
     private val prefs: UpdaterPrefs,
 ) {
@@ -36,6 +37,8 @@ class BackgroundUpdateCheck @Inject constructor(
         val outcome = checker.checkInBackground(BuildConfig.VERSION_NAME)
         val update = (outcome as? UpdateChecker.CheckOutcome.Available)?.update ?: return
         if (prefs.getString(KEY_NOTIFIED) == update.version) return
+        // Silently download & verify on Wi-Fi first; notify only once the APK is ready to install.
+        if (!updater.prefetchSilentlyAndAwait(update)) return
         notifications.postUpdateAvailable(update.version)
         prefs.putString(KEY_NOTIFIED, update.version)
     }

@@ -168,6 +168,8 @@ class InAppUpdater @Inject constructor(
     val state: StateFlow<UpdaterState> = _state.asStateFlow()
 
     @Volatile private var job: Job? = null
+    @Volatile private var prefetchJob: Job? = null
+    @Volatile private var prefetchingVersion: String? = null
     @Volatile private var meteredApprovedFor: String? = null
     @Volatile private var lastPublishAt = 0L
 
@@ -175,9 +177,149 @@ class InAppUpdater @Inject constructor(
         scope.launch { restore() }
     }
 
+    /**
+     * Silently downloads and verifies [update] in the background on unmetered (Wi-Fi) networks,
+     * surfacing [UpdaterState.ReadyToInstall] + the update prompt ONLY once the verified APK is
+     * ready to install with one tap.
+     */
+    fun prefetchSilently(update: AvailableUpdate) {
+        if (_state.value.busy || prefetchingVersion == update.version) return
+        prefetchJob = scope.launch { prefetchSilentlyAndAwait(update) }
+    }
+
+    /**
+     * Suspending silent prefetch used by both foreground auto-check and [BackgroundUpdateCheck].
+     * Returns true iff [update] is fully downloaded, SHA-256 verified, and pre-install validated.
+     */
+    suspend fun prefetchSilentlyAndAwait(update: AvailableUpdate): Boolean {
+        val currentState = _state.value
+        if (currentState is UpdaterState.ReadyToInstall && currentState.update.version == update.version) {
+            checker.offer(update)
+            return true
+        }
+        if (currentState.busy) return false
+        val apk = update.apk ?: return false
+        // Require a checksum file for silent background installs so we never pop up an unverified prompt unexpectedly.
+        val policy = feeds.downloadPolicy()
+        val sumsCandidates = listOfNotNull(
+            update.checksums?.url?.takeIf { policy.allowsUrl(it) },
+            update.fallbackChecksums?.url?.takeIf { it != update.checksums?.url && policy.allowsUrl(it) },
+        )
+        if (sumsCandidates.isEmpty()) return false
+        // Debug builds cannot overlay-install production release APKs; skip silent download unless overridden for tests.
+        if (BuildConfig.DEBUG && !feeds.isOverridden()) return false
+
+        val version = update.version
+        if (prefetchingVersion == version) return false
+        prefetchingVersion = version
+        try {
+            var record = store.load(version)?.takeIf { it.apkName == apk.name }
+                ?: DownloadRecord.of(update, apk).also { store.clear(version) }
+            record = record.copy(notes = update.notes, releaseUrl = update.url, checksumsUrl = update.checksums?.url)
+            store.save(record)
+
+            // Fast path: already downloaded and verified on disk.
+            val existingApk = store.apkFile(version)
+            if (record.complete && existingApk.isFile && record.verifiedSha256 != null) {
+                val okHash = withContext(Dispatchers.IO) { sha256Of(existingApk) } == record.verifiedSha256
+                val candidate = if (okHash) withContext(Dispatchers.IO) { inspector.inspectArchive(existingApk) } else null
+                if (okHash && judgeCandidate(candidate, inspector.installed(), BuildConfig.DEBUG) == null) {
+                    _state.value = UpdaterState.ReadyToInstall(update)
+                    checker.offer(update)
+                    return true
+                }
+                store.clear(version)
+                record = DownloadRecord.of(update, apk)
+                store.save(record)
+            }
+
+            // Never burn cellular data or complain about low disk space during silent prefetch.
+            if (device.isMetered()) return false
+            val onDisk = store.bytesOnDisk(version)
+            if (device.freeBytes() < bytesNeededFor(apk.size, onDisk)) return false
+
+            val sources = buildList {
+                if (policy.allowsUrl(apk.url)) add(apk)
+                update.fallbackApk?.takeIf { it.url != apk.url && policy.allowsUrl(it.url) }?.let(::add)
+            }
+            if (sources.isEmpty()) return false
+
+            val expected = apk.size.takeIf { it > 0 }
+            var downloaded = false
+            for (src in sources) {
+                var activeValidator = if (record.apkUrl == src.url) record.validator else null
+                try {
+                    downloader.download(
+                        url = src.url,
+                        part = store.partFile(version),
+                        policy = policy,
+                        validator = activeValidator,
+                        expectedTotal = expected,
+                        onStart = { validator, total ->
+                            activeValidator = validator
+                            record = record.copy(apkUrl = src.url, validator = validator, total = total)
+                            store.save(record)
+                        },
+                        onProgress = { _, _ -> Unit },
+                    )
+                    store.promote(version)
+                    record = record.copy(complete = true)
+                    store.save(record)
+                    downloaded = true
+                    break
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: DownloadException.HostRefused) {
+                    store.clear(version)
+                    return false
+                } catch (_: DownloadException.SizeMismatch) {
+                    store.clear(version)
+                    // Try next mirror cleanly if one exists
+                } catch (_: IOException) {
+                    // Keep partial file on disk for next mirror or future silent resume
+                }
+            }
+            if (!downloaded) return false
+
+            var sumsText: String? = null
+            for (sumsUrl in sumsCandidates) {
+                try {
+                    sumsText = downloader.fetchText(sumsUrl, policy)
+                    break
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IOException) {
+                    // Try fallback checksum source
+                }
+            }
+            val expectedSha = sumsText?.let { expectedSha256(parseSha256Sums(it), apk.name) } ?: return false
+            val actualSha = withContext(Dispatchers.IO) { sha256Of(store.apkFile(version)) }
+            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                store.clear(version)
+                return false
+            }
+
+            val candidate = withContext(Dispatchers.IO) { inspector.inspectArchive(store.apkFile(version)) }
+            if (judgeCandidate(candidate, inspector.installed(), BuildConfig.DEBUG) != null) {
+                store.clear(version)
+                return false
+            }
+
+            store.save(record.copy(verifiedSha256 = actualSha))
+            _state.value = UpdaterState.ReadyToInstall(update)
+            checker.offer(update)
+            return true
+        } finally {
+            if (prefetchingVersion == version) prefetchingVersion = null
+        }
+    }
+
     /** Start (or resume) downloading [update]. On a metered network this asks first. */
     fun download(update: AvailableUpdate, allowMetered: Boolean = false) {
         if (_state.value.busy) return
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prefetchingVersion = null
         val apk = update.apk ?: return
         if (allowMetered) meteredApprovedFor = update.version
         val onDisk = store.bytesOnDisk(update.version)
@@ -319,19 +461,27 @@ class InAppUpdater @Inject constructor(
         }
         val policy = feeds.downloadPolicy()
         val expected = apk.size.takeIf { it > 0 }
+        val sources = buildList {
+            add(apk)
+            update.fallbackApk?.takeIf { it.url != apk.url && policy.allowsUrl(it.url) }?.let(::add)
+        }
+        var sourceIndex = 0
+        var activeApk = sources[0]
+        var activeValidator = record.validator
         var failures = 0
         var lastDone = store.bytesOnDisk(version)
         rate.reset()
         while (true) {
             try {
                 downloader.download(
-                    url = apk.url,
+                    url = activeApk.url,
                     part = store.partFile(version),
                     policy = policy,
-                    validator = record.validator,
+                    validator = activeValidator,
                     expectedTotal = expected,
                     onStart = { validator, total ->
-                        record = record.copy(validator = validator, total = total)
+                        activeValidator = validator
+                        record = record.copy(apkUrl = activeApk.url, validator = validator, total = total)
                         store.save(record)
                     },
                     onProgress = { done, total -> publishProgress(update, done, total, reconnecting = false) },
@@ -357,13 +507,25 @@ class InAppUpdater @Inject constructor(
                 return
             } catch (error: IOException) {
                 val status = (error as? DownloadException.HttpStatus)?.code
-                if (status != null && status !in RETRYABLE_STATUS) {
-                    _state.value = UpdaterState.Paused(update, store.bytesOnDisk(version), apk.size, PauseReason.Server(status))
-                    return
-                }
                 val onDisk = store.bytesOnDisk(version)
                 if (onDisk > lastDone) failures = 0
                 lastDone = onDisk
+                val nonRetryable = status != null && status !in RETRYABLE_STATUS
+                // If this source fails hard or stalls repeatedly and another verified mirror exists,
+                // seamlessly fail over to the alternate source (resuming from bytes already on disk).
+                if ((nonRetryable || failures >= 1) && sourceIndex + 1 < sources.size) {
+                    sourceIndex++
+                    activeApk = sources[sourceIndex]
+                    activeValidator = null
+                    failures = 0
+                    _state.value = UpdaterState.Downloading(update, onDisk, apk.size, null, null, reconnecting = true)
+                    delay(500L)
+                    continue
+                }
+                if (nonRetryable) {
+                    _state.value = UpdaterState.Paused(update, onDisk, apk.size, PauseReason.Server(status))
+                    return
+                }
                 failures++
                 if (failures > RETRY_DELAYS_MS.size) {
                     _state.value = UpdaterState.Paused(update, onDisk, apk.size, PauseReason.Network)
@@ -390,21 +552,32 @@ class InAppUpdater @Inject constructor(
         val apk = update.apk ?: return
         val record = store.load(version) ?: return
         _state.value = UpdaterState.Verifying(update)
-        val sumsUrl = update.checksums?.url
-        if (sumsUrl == null) {
+        val policy = feeds.downloadPolicy()
+        val sumsCandidates = listOfNotNull(
+            update.checksums?.url,
+            update.fallbackChecksums?.url?.takeIf { it != update.checksums?.url && policy.allowsUrl(it) },
+        )
+        if (sumsCandidates.isEmpty()) {
             if (record.unverifiedConsent) inspectAndInstall(update)
             else _state.value = UpdaterState.ConfirmUnverified(update, entryMissing = false)
             return
         }
-        val text = try {
-            downloader.fetchText(sumsUrl, feeds.downloadPolicy())
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (refused: DownloadException.HostRefused) {
-            store.clear(version)
-            _state.value = UpdaterState.Rejected(update, RejectReason.Host(refused.host))
-            return
-        } catch (_: IOException) {
+        var text: String? = null
+        for (sumsUrl in sumsCandidates) {
+            try {
+                text = downloader.fetchText(sumsUrl, policy)
+                break
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (refused: DownloadException.HostRefused) {
+                store.clear(version)
+                _state.value = UpdaterState.Rejected(update, RejectReason.Host(refused.host))
+                return
+            } catch (_: IOException) {
+                // Try the next verified source before pausing.
+            }
+        }
+        if (text == null) {
             val size = store.bytesOnDisk(version)
             _state.value = UpdaterState.Paused(update, size, size, PauseReason.ChecksumUnreachable)
             return
@@ -474,7 +647,6 @@ class InAppUpdater @Inject constructor(
         store.cleanup(BuildConfig.VERSION_NAME, record?.version)
         if (record == null || !isNewerVersion(record.version, BuildConfig.VERSION_NAME)) return
         val update = record.toUpdate()
-        checker.offer(update)
         if (_state.value != UpdaterState.Idle) return
         val apk = store.apkFile(record.version)
         val trusted = record.complete && apk.isFile && (
@@ -482,19 +654,28 @@ class InAppUpdater @Inject constructor(
                 (record.verifiedSha256 != null && withContext(Dispatchers.IO) { sha256Of(apk) } == record.verifiedSha256)
             )
         when {
-            trusted && record.awaitingPermission && installer.canInstall() -> inspectAndInstall(update)
-            trusted && record.awaitingPermission -> _state.value = UpdaterState.NeedsPermission(update, askedBefore = true)
-            trusted -> _state.value = UpdaterState.ReadyToInstall(update)
+            trusted && record.awaitingPermission && installer.canInstall() -> {
+                checker.offer(update)
+                inspectAndInstall(update)
+            }
+            trusted && record.awaitingPermission -> {
+                checker.offer(update)
+                _state.value = UpdaterState.NeedsPermission(update, askedBefore = true)
+            }
+            trusted -> {
+                _state.value = UpdaterState.ReadyToInstall(update)
+                checker.offer(update)
+            }
             store.bytesOnDisk(record.version) > 0 -> {
-                val done = store.bytesOnDisk(record.version)
-                val total = record.total.takeIf { it > 0 } ?: record.apkSize
-                _state.value = UpdaterState.Paused(update, done, total, PauseReason.Interrupted)
+                // Partial download from an earlier session: resume silently on Wi-Fi instead of
+                // popping up an interrupted-download prompt.
+                prefetchSilently(update)
             }
         }
     }
 
     private companion object {
-        val RETRY_DELAYS_MS = longArrayOf(2_000, 5_000, 10_000)
+        val RETRY_DELAYS_MS = longArrayOf(1_000, 2_500, 5_000)
         val RETRYABLE_STATUS = setOf(408, 429, 500, 502, 503, 504)
         const val PUBLISH_EVERY_MS = 120L
         const val STALL_AFTER_MS = 1_500L

@@ -90,6 +90,9 @@ fun interface UpdateFeedSource {
 
     /** Host allowlist applied when downloading an APK or its checksums from any candidate feed. */
     fun downloadPolicy(): DownloadHostPolicy = current().policy
+
+    /** True when a debug build explicitly pointed the updater at a local test feed. */
+    fun isOverridden(): Boolean = false
 }
 
 /**
@@ -111,4 +114,6 @@ class DefaultUpdateFeedSource @Inject constructor(
 
     override fun downloadPolicy(): DownloadHostPolicy =
         UpdateFeedOverride.read(context)?.policy ?: DownloadHostPolicy.Default
+
+    override fun isOverridden(): Boolean = UpdateFeedOverride.read(context) != null
 }

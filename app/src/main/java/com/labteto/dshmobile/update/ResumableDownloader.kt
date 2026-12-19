@@ -134,8 +134,8 @@ class ResumableDownloader(client: OkHttpClient, private val maxRedirects: Int = 
     private val client: OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     /** What a finished [download] learnt about the file. */

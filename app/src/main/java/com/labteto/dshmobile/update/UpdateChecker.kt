@@ -2,10 +2,16 @@ package com.labteto.dshmobile.update
 
 import com.labteto.dshmobile.connection.HostsStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -48,6 +54,8 @@ data class AvailableUpdate(
     val apk: ReleaseAsset? = null,
     val checksums: ReleaseAsset? = null,
     val notes: String? = null,
+    val fallbackApk: ReleaseAsset? = null,
+    val fallbackChecksums: ReleaseAsset? = null,
 )
 
 /** Release notes longer than this are cut, with a link to the release page for the rest. */
@@ -123,6 +131,10 @@ class UpdateChecker @Inject constructor(
     private val hostsStore: HostsStore,
     private val feeds: UpdateFeedSource,
 ) {
+    /** Tunable grace windows so unit tests can run deterministically in milliseconds. */
+    internal var secondaryGraceMs: Long = DEFAULT_SECONDARY_GRACE_MS
+    internal var upToDateGraceMs: Long = DEFAULT_UP_TO_DATE_GRACE_MS
+
     private val json = Json { ignoreUnknownKeys = true }
     private val checkClient: OkHttpClient by lazy {
         client.newBuilder()
@@ -155,82 +167,179 @@ class UpdateChecker @Inject constructor(
      * memory for days never asked again, which is why a release published after the last cold
      * start was never offered.
      */
-    suspend fun checkOnce(currentVersion: String) {
+    suspend fun checkOnce(currentVersion: String): AvailableUpdate? {
         val now = System.currentTimeMillis()
-        if (now - lastAutoCheckAt < AUTO_CHECK_INTERVAL_MS) return
-        val settings = runCatching { hostsStore.settingsOnce() }.getOrNull() ?: return
-        if (!settings.updateCheckEnabled) return
+        if (now - lastAutoCheckAt < AUTO_CHECK_INTERVAL_MS) return null
+        val settings = runCatching { hostsStore.settingsOnce() }.getOrNull() ?: return null
+        if (!settings.updateCheckEnabled) return null
         // Stamped only once a check really runs, so switching the check on is honoured at the
         // next resume rather than up to six hours later.
         lastAutoCheckAt = now
-        // A check that never reached GitHub (no network yet at launch, a connect that timed out)
-        // does not count: the next return to the app tries again instead of six hours later.
-        if (check(currentVersion, ignoreDismissed = false) == CheckOutcome.Unreachable) lastAutoCheckAt = 0L
+        // A check that never reached any feed does not count: the next return to the app tries
+        // again instead of waiting six hours.
+        val outcome = check(currentVersion, ignoreDismissed = false, announceImmediately = false)
+        if (outcome == CheckOutcome.Unreachable) lastAutoCheckAt = 0L
+        return (outcome as? CheckOutcome.Available)?.update
     }
 
     /**
      * The manual check from Settings. Ignores the automatic-check switch (the user just asked) and
-     * the dismissed version (asking again is withdrawing the dismissal), and reports every outcome
-     * — including "up to date" and "could not reach GitHub" — because a button that says nothing
-     * when there is nothing to offer looks broken.
+     * the dismissed version (asking again is withdrawing the dismissal), and updates [latest] so
+     * Settings → About renders the release panel immediately without blocking on a download.
      */
-    suspend fun checkNow(currentVersion: String): CheckOutcome = check(currentVersion, ignoreDismissed = true)
+    suspend fun checkNow(currentVersion: String): CheckOutcome =
+        check(currentVersion, ignoreDismissed = true, announceImmediately = false)
 
     /**
      * The check the daily background job makes: like the automatic one, it respects a declined
-     * release, but it does not touch the foreground rate limit.
+     * release, does not touch the foreground rate limit, and keeps [available] quiet until
+     * [InAppUpdater] finishes downloading and verifying the APK.
      */
-    suspend fun checkInBackground(currentVersion: String): CheckOutcome = check(currentVersion, ignoreDismissed = false)
+    suspend fun checkInBackground(currentVersion: String): CheckOutcome =
+        check(currentVersion, ignoreDismissed = false, announceImmediately = false)
 
-    private suspend fun check(currentVersion: String, ignoreDismissed: Boolean): CheckOutcome {
+    private data class FeedProbe(
+        val index: Int,
+        val feed: UpdateFeed,
+        val release: GithubRelease?,
+    )
+
+    private suspend fun check(
+        currentVersion: String,
+        ignoreDismissed: Boolean,
+        announceImmediately: Boolean,
+    ): CheckOutcome {
         val candidates = feeds.candidates()
+        if (candidates.isEmpty()) return CheckOutcome.Unreachable
+
         var anyReachable = false
         var bestUpToDate: String? = null
         var bestNewer: AvailableUpdate? = null
+        var bestNewerIndex = Int.MAX_VALUE
+        val newerByIndex = LinkedHashMap<Int, AvailableUpdate>()
 
-        for (feed in candidates) {
-            val release = fetchLatest(feed) ?: continue
-            anyReachable = true
-            val version = release.tagName.trim().removePrefix("v")
-            if (version.isEmpty() || !isNewerVersion(version, currentVersion)) {
-                if (version.isNotEmpty() && (bestUpToDate == null || isNewerVersion(version, bestUpToDate))) {
-                    bestUpToDate = version
+        coroutineScope {
+            val channel = Channel<FeedProbe>(capacity = candidates.size)
+            val jobs = candidates.mapIndexed { idx, feed ->
+                launch {
+                    val release = fetchLatest(feed)
+                    channel.trySend(FeedProbe(idx, feed, release))
                 }
-                continue
             }
-            val (apk, checksums) = pickReleaseAssets(
-                release.assets.map { ReleaseAsset(it.name, it.downloadUrl, it.size) },
-                allowed = { feed.policy.allowsUrl(it) },
-            )
-            val pageUrl = release.htmlUrl.takeIf { it.startsWith("https://") || feed.policy.allowsUrl(it) }
-                ?: feed.releasesPageUrl
-            val candidate = AvailableUpdate(version, pageUrl, apk, checksums, trimNotes(release.body))
-            if (bestNewer == null ||
-                isNewerVersion(candidate.version, bestNewer.version) ||
-                (bestNewer.apk == null && candidate.apk != null && candidate.version == bestNewer.version)
-            ) {
-                bestNewer = candidate
+
+            fun record(probe: FeedProbe) {
+                val release = probe.release ?: return
+                anyReachable = true
+                val version = release.tagName.trim().removePrefix("v")
+                if (version.isEmpty() || !isNewerVersion(version, currentVersion)) {
+                    if (version.isNotEmpty() && (bestUpToDate == null || isNewerVersion(version, bestUpToDate!!))) {
+                        bestUpToDate = version
+                    }
+                    return
+                }
+                val (apk, checksums) = pickReleaseAssets(
+                    release.assets.map { ReleaseAsset(it.name, it.downloadUrl, it.size) },
+                    allowed = { probe.feed.policy.allowsUrl(it) },
+                )
+                val pageUrl = release.htmlUrl.takeIf { it.startsWith("https://") || probe.feed.policy.allowsUrl(it) }
+                    ?: probe.feed.releasesPageUrl
+                val candidate = AvailableUpdate(version, pageUrl, apk, checksums, trimNotes(release.body))
+                newerByIndex[probe.index] = candidate
+
+                val current = bestNewer
+                val replace = when {
+                    current == null -> true
+                    isNewerVersion(candidate.version, current.version) -> true
+                    isNewerVersion(current.version, candidate.version) -> false
+                    current.apk == null && candidate.apk != null -> true
+                    current.apk != null && candidate.apk == null -> false
+                    else -> probe.index < bestNewerIndex
+                }
+                if (replace) {
+                    bestNewer = candidate
+                    bestNewerIndex = probe.index
+                }
             }
-            // Fast path: the highest-priority reachable feed already has a newer release with an APK,
-            // so return immediately instead of waiting on a secondary feed that may be blocked.
-            if (bestNewer.apk != null) break
+
+            var received = 0
+            while (received < candidates.size) {
+                val best = bestNewer
+                val waitBudgetMs: Long? = when {
+                    // Highest-priority feed already returned a newer release with an APK: return immediately!
+                    best != null && best.apk != null && bestNewerIndex == 0 -> 0L
+                    // A secondary feed returned a newer APK first: give primary only a short grace window.
+                    best != null && best.apk != null -> secondaryGraceMs
+                    // At least one feed already answered UpToDate: wait briefly for slower peer, then stop.
+                    anyReachable -> upToDateGraceMs
+                    else -> null
+                }
+                if (waitBudgetMs == 0L) break
+                val probe = if (waitBudgetMs != null) {
+                    withTimeoutOrNull(waitBudgetMs) { channel.receive() }
+                } else {
+                    channel.receive()
+                } ?: break
+                received++
+                record(probe)
+            }
+
+            jobs.forEach { it.cancel() }
+            channel.close()
         }
 
-        val update = bestNewer
-        if (update == null) {
+        val picked = bestNewer
+        if (picked == null) {
             if (!anyReachable) return CheckOutcome.Unreachable
             _available.value = null
             _latest.value = null
             return CheckOutcome.UpToDate(bestUpToDate ?: currentVersion)
         }
 
+        // Attach a fallback APK / checksum URL from the other source (observed or symmetric default)
+        // so InAppUpdater can seamlessly switch sources mid-download if one host stalls.
+        val update = attachFallback(picked, bestNewerIndex, newerByIndex, feeds.downloadPolicy())
+
         _latest.value = update
         if (!ignoreDismissed) {
             val dismissed = runCatching { hostsStore.settingsOnce().dismissedUpdate }.getOrNull()
             if (dismissed == update.version) return CheckOutcome.Dismissed(update.version)
         }
-        _available.value = update
+        if (announceImmediately) {
+            _available.value = update
+        }
         return CheckOutcome.Available(update)
+    }
+
+    private fun attachFallback(
+        picked: AvailableUpdate,
+        pickedIndex: Int,
+        observed: Map<Int, AvailableUpdate>,
+        policy: DownloadHostPolicy,
+    ): AvailableUpdate {
+        val peerObserved = observed.entries
+            .firstOrNull { (idx, item) -> idx != pickedIndex && item.version == picked.version && item.apk != null }
+            ?.value
+        if (peerObserved != null) {
+            return picked.copy(
+                fallbackApk = peerObserved.apk?.takeIf { policy.allowsUrl(it.url) },
+                fallbackChecksums = peerObserved.checksums?.takeIf { policy.allowsUrl(it.url) },
+            )
+        }
+        val apk = picked.apk ?: return picked
+        val tag = "v${picked.version.removePrefix("v")}"
+        val mirrorBase = "https://${DownloadHostPolicy.MIRROR_HOST}/dsh-mobile/$tag"
+        val githubBase = "https://github.com/${UpdateFeed.REPO}/releases/download/$tag"
+        val altBase = when {
+            apk.url.startsWith("https://${DownloadHostPolicy.MIRROR_HOST}/") -> githubBase
+            apk.url.startsWith("https://github.com/") -> mirrorBase
+            else -> return picked
+        }
+        val fallbackApkUrl = "$altBase/${apk.name}"
+        val fallbackSumsUrl = "$altBase/SHA256SUMS.txt"
+        return picked.copy(
+            fallbackApk = ReleaseAsset(apk.name, fallbackApkUrl, apk.size).takeIf { policy.allowsUrl(it.url) },
+            fallbackChecksums = ReleaseAsset("SHA256SUMS.txt", fallbackSumsUrl).takeIf { policy.allowsUrl(it.url) },
+        )
     }
 
     /**
@@ -262,13 +371,26 @@ class UpdateChecker @Inject constructor(
             .header("Accept", accept)
             .get()
             .build()
-        runCatching {
-            checkClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val body = response.body?.string() ?: return@use null
-                json.decodeFromString(GithubRelease.serializer(), body)
-            }
-        }.getOrNull()
+        val call = checkClient.newCall(request)
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val parsed = runCatching {
+                        response.use { r ->
+                            if (!r.isSuccessful) return@use null
+                            val body = r.body?.string() ?: return@use null
+                            json.decodeFromString(GithubRelease.serializer(), body)
+                        }
+                    }.getOrNull()
+                    if (cont.isActive) cont.resume(parsed)
+                }
+            })
+        }
     }
 
     /** What a check found. */
@@ -282,8 +404,10 @@ class UpdateChecker @Inject constructor(
     internal companion object {
         /** Six hours: often enough to notice a release the same day, rare enough to be free. */
         const val AUTO_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
-        private const val CHECK_CONNECT_TIMEOUT_SEC = 8L
-        private const val CHECK_READ_TIMEOUT_SEC = 10L
-        private const val CHECK_CALL_TIMEOUT_SEC = 12L
+        private const val CHECK_CONNECT_TIMEOUT_SEC = 4L
+        private const val CHECK_READ_TIMEOUT_SEC = 5L
+        private const val CHECK_CALL_TIMEOUT_SEC = 6L
+        internal const val DEFAULT_SECONDARY_GRACE_MS = 800L
+        internal const val DEFAULT_UP_TO_DATE_GRACE_MS = 1_500L
     }
 }
