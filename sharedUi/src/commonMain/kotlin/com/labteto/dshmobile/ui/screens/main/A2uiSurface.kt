@@ -336,6 +336,9 @@ private fun collectCallIds(row: TranscriptRow): Set<String> = when (row) {
     is TranscriptRow.Process -> buildSet {
         for (inner in row.rows) addAll(collectCallIds(inner))
     }
+    is TranscriptRow.WorkWindow -> buildSet {
+        for (inner in row.rows) addAll(collectCallIds(inner))
+    }
     else -> emptySet()
 }
 

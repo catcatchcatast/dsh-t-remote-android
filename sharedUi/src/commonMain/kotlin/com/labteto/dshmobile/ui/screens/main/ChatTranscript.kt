@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -404,10 +405,7 @@ fun ChatTranscript(
     // just as the reply lands.
     val unseen = remember(rows, seenNewestKey) {
         if (seenNewestKey == null) 0
-        else rows.indexOfFirst { row ->
-            transcriptRowKey(row) == seenNewestKey ||
-                (row is TranscriptRow.Process && row.rows.any { transcriptRowKey(it) == seenNewestKey })
-        }.coerceAtLeast(0)
+        else rows.indexOfFirst { row -> rowMatchesKey(row, seenNewestKey) }.coerceAtLeast(0)
     }
     val awayFromTail by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 240 }
@@ -428,9 +426,13 @@ fun ChatTranscript(
     val readingAnchor = remember(listState, sessionId) { TranscriptReadingAnchor() }
     val readingScope = rememberCoroutineScope()
     // A tap anywhere on the transcript ends a text selection made in it (issue #90); see the modifier.
-    Box(modifier.fillMaxSize().clearSelectionOnTap().onGloballyPositioned { viewport ->
+    BoxWithConstraints(modifier.fillMaxSize().clearSelectionOnTap().onGloballyPositioned { viewport ->
         readingAnchor.schedule(readingScope, viewport, listState) { followTail }
     }) {
+    val workScrollMaxHeight = (maxHeight * 0.48f).coerceIn(180.dp, 420.dp)
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalWorkScrollMaxHeight provides workScrollMaxHeight,
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -512,6 +514,11 @@ fun ChatTranscript(
                         is TranscriptRow.Context -> ContextGroupRow(row.nodes, context)
                         is TranscriptRow.Process -> ProcessRow(row, context)
                         is TranscriptRow.A2ui -> A2uiRowContent(row)
+                        is TranscriptRow.WorkWindow -> WorkWindowRow(
+                            row = row,
+                            context = context,
+                            isLiveTail = row === displayRows.firstOrNull(),
+                        )
                     }
                 }
             }
@@ -527,6 +534,7 @@ fun ChatTranscript(
                 )
             }
         }
+    }
     }
 
     // The way back down. Reading history mid-turn is supported on purpose (see the anchoring notes
@@ -577,7 +585,17 @@ fun transcriptRows(nodes: List<ChatNode>, running: Boolean, policy: WorkStepPoli
         running,
     )
     val folded = if (policy.foldCompletedTurns) foldProcessRows(grouped, turnStarts, running) else grouped
-    return attachA2uiRows(folded, nodes, turnStarts).asReversed()
+    val withA2ui = attachA2uiRows(folded, nodes, turnStarts)
+    return coalesceWorkWindows(withA2ui).asReversed()
+}
+
+private fun rowMatchesKey(row: TranscriptRow, targetKey: Any?): Boolean {
+    if (transcriptRowKey(row) == targetKey) return true
+    return when (row) {
+        is TranscriptRow.Process -> row.rows.any { rowMatchesKey(it, targetKey) }
+        is TranscriptRow.WorkWindow -> row.rows.any { rowMatchesKey(it, targetKey) }
+        else -> false
+    }
 }
 
 /** How far from the tail a jump snaps before animating the rest of the way. */

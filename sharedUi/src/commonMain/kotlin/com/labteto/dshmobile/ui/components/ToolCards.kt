@@ -123,6 +123,7 @@ fun ToolCard(
         holdLabel = holdLabel,
         summaryMaxLines = summaryMaxLines,
         trailingText = trailingText,
+        compact = true,
         content = if (hasBody) ({ ToolCardBody(view, actions) }) else null,
     )
 }

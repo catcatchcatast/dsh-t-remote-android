@@ -701,12 +701,12 @@ internal fun ToolCallRow(node: ToolCallNode, context: ChatNodeContext, compact: 
         // How long it took, in the row itself, not as a caption floating above the card.
         trailingText = if (compact) null else elapsed,
         header = if (compact) ({
-            Row(Modifier.fillMaxWidth().heightIn(min = 32.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min = 22.dp)
                 .clickableWithHold(holdLabel, onHold = { holdOpen = true }, role = Role.Button) { if (hasBody) disclosure.toggle() }
-                .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Icon(icon, null, Modifier.size(14.dp), tint = colors.labelTertiary)
-                Text(row.title, style = DsType.small13, color = colors.labelSecondary)
+                .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Icon(icon, null, Modifier.size(12.dp), tint = colors.labelTertiary)
+                Text(row.title, style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = colors.labelSecondary)
                 Text(row.summary.orEmpty(), Modifier.weight(1f), style = DsType.caption11,
                     color = colors.labelCaption, maxLines = if (expanded || !hasBody) 2 else 1, overflow = TextOverflow.Ellipsis)
                 if (expanded && elapsed != null) Text(elapsed, style = DsType.caption11, color = colors.labelCaption)
@@ -715,7 +715,7 @@ internal fun ToolCallRow(node: ToolCallNode, context: ChatNodeContext, compact: 
                 CallStateMark(state)
                 if (hasBody) {
                     val chevron by animateFloatAsState(if (expanded) 90f else 0f, DsAnimations.chevron, label = "toolChevron")
-                    Icon(FeatherIcons.ChevronRight, null, Modifier.size(14.dp).graphicsLayer { rotationZ = chevron }, tint = colors.labelTertiary)
+                    Icon(FeatherIcons.ChevronRight, null, Modifier.size(12.dp).graphicsLayer { rotationZ = chevron }, tint = colors.labelTertiary)
                 }
             }
         }) else null,

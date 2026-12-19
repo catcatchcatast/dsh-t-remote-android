@@ -82,6 +82,8 @@ fun DisclosureRow(
     summaryMaxLines: Int = 1,
     /** A short caption at the end of the row, such as how long the step took. */
     trailingText: String? = null,
+    /** Denser row height and typography for tool calls inside the transcript work area. */
+    compact: Boolean = false,
     content: (@Composable () -> Unit)? = null,
 ) {
     val colors = DsTheme.colors
@@ -97,7 +99,7 @@ fun DisclosureRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 32.dp)
+                .heightIn(min = if (compact) 24.dp else 32.dp)
                 .then(
                     if (onHold != null) {
                         // A row with nothing to open (a header-only tool card) still has its hold
@@ -124,7 +126,10 @@ fun DisclosureRow(
                         Modifier
                     },
                 )
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(
+                    horizontal = if (compact) 4.dp else 6.dp,
+                    vertical = if (compact) 2.dp else 6.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // The chevron is always visible when the row can expand. It used to be revealed by
@@ -140,35 +145,38 @@ fun DisclosureRow(
                     contentDescription = null,
                     tint = if (hovered) colors.labelSecondary else colors.labelTertiary,
                     modifier = Modifier
-                        .size(14.dp)
+                        .size(if (compact) 12.dp else 14.dp)
                         .graphicsLayer { rotationZ = rotation },
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(if (compact) 3.dp else 4.dp))
             }
             // The leading slot: the terminal state outranks the glyph, a running row keeps it.
+            val slotSize = if (compact) 14.dp else 16.dp
+            val dotSize = if (compact) 7.dp else 8.dp
+            val iconSize = if (compact) 13.dp else 16.dp
             when {
                 // The dot is a picture: it is named for a screen reader as what it says.
                 state == DisclosureState.Error -> {
                     val named = stringResource(Res.string.chat_state_failed)
-                    LeadingSlot(Modifier.semantics { contentDescription = named }) { StateDot(StateDotState.Error, size = 8.dp) }
+                    LeadingSlot(Modifier.semantics { contentDescription = named }, size = slotSize) { StateDot(StateDotState.Error, size = dotSize) }
                 }
                 state == DisclosureState.Stopped -> {
                     val named = stringResource(Res.string.chat_state_stopped)
-                    LeadingSlot(Modifier.semantics { contentDescription = named }) { StateDot(StateDotState.Warning, size = 8.dp) }
+                    LeadingSlot(Modifier.semantics { contentDescription = named }, size = slotSize) { StateDot(StateDotState.Warning, size = dotSize) }
                 }
-                icon != null -> LeadingSlot {
+                icon != null -> LeadingSlot(size = slotSize) {
                     Icon(
                         icon,
                         contentDescription = null,
                         tint = colors.labelSecondary,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(iconSize),
                     )
                 }
                 // Rows with neither still need the indent, or a list of them fails to line up.
-                onToggle == null -> Spacer(Modifier.size(16.dp))
+                onToggle == null -> Spacer(Modifier.size(slotSize))
                 else -> Unit
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
             val titleModifier = if (running) Modifier.shimmer(runningBrush(colors)) else Modifier
             // With a summary, the title is capped at half the row and measured first, so the summary
             // gets everything the title does not use. Two weights of 1 gave the summary only half
@@ -177,19 +185,19 @@ fun DisclosureRow(
             val shareWithSummary = if (summary != null) Modifier.atMostHalfWidth() else Modifier.weight(1f, fill = false)
             Text(
                 title,
-                style = DsType.std14,
+                style = if (compact) DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium) else DsType.std14,
                 color = colors.labelSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = shareWithSummary.then(titleModifier),
             )
             if (summary != null) {
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
                 TwoByTwoDots(colors.labelDimmed)
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
                 Text(
                     summary,
-                    style = DsType.small13,
+                    style = if (compact) DsType.caption11 else DsType.small13,
                     color = colors.labelTertiary,
                     maxLines = summaryMaxLines,
                     overflow = TextOverflow.Ellipsis,
@@ -197,7 +205,7 @@ fun DisclosureRow(
                 )
             }
             if (trailingText != null) {
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
                 Text(trailingText, style = DsType.caption11, color = colors.labelCaption, maxLines = 1)
             }
         }
@@ -220,10 +228,14 @@ private fun Modifier.atMostHalfWidth(): Modifier = layout { measurable, constrai
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
-/** Fixed 16dp box so the icon and the state dot occupy the same column. */
+/** Fixed box so the icon and the state dot occupy the same column. */
 @Composable
-private fun LeadingSlot(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Box(modifier.size(16.dp), contentAlignment = Alignment.Center) { content() }
+private fun LeadingSlot(
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 16.dp,
+    content: @Composable () -> Unit,
+) {
+    Box(modifier.size(size), contentAlignment = Alignment.Center) { content() }
 }
 
 /** Glare band used for the running-state shimmer sweep. */

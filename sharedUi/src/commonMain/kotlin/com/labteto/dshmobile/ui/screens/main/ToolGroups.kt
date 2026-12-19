@@ -68,6 +68,14 @@ sealed interface TranscriptRow {
     data class A2ui(val payload: A2uiSurfacePayload, val autoExpand: Boolean = false) : TranscriptRow {
         override val seq get() = payload.seq
     }
+
+    /**
+     * Consecutive tool/work rows between two text outputs, capped to half the transcript viewport
+     * inside a scrollable [WorkScrollBox]. Never absorbs [A2ui] rows.
+     */
+    data class WorkWindow(val rows: List<TranscriptRow>) : TranscriptRow {
+        override val seq get() = rows.first().seq
+    }
 }
 
 /** Group only adjacent renderable calls; a visible message/disclosure is a boundary. */
@@ -241,7 +249,24 @@ private fun foldTurnProcess(rows: List<TranscriptRow>): List<TranscriptRow> {
 /** A [TranscriptRow.Tools]: behind its group header, or, when the level ungroups it, the bare call. */
 @Composable
 internal fun ToolsRowContent(row: TranscriptRow.Tools, context: ChatNodeContext) {
-    if (row.grouped) ToolGroupRow(row.calls, context) else row.calls.forEach { ToolCallRow(it, context) }
+    if (row.grouped) {
+        ToolGroupRow(row.calls, context)
+    } else {
+        WorkScrollBox(
+            autoFollowBottom = false,
+            framedWhenScrollable = true,
+            fadeColor = DsTheme.colors.bgLayer1,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                row.calls.forEach { call ->
+                    key(call.callId) { ToolCallRow(call, context) }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -265,11 +290,11 @@ internal fun ToolGroupRow(calls: List<ToolCallNode>, context: ChatNodeContext) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 32.dp)
+                .heightIn(min = 24.dp)
                 .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 FeatherIcons.ChevronRight,
@@ -324,16 +349,22 @@ internal fun ToolGroupRow(calls: List<ToolCallNode>, context: ChatNodeContext) {
             PrtsLaserProgressBar()
         }
         if (expanded) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .drawBehind {
-                        drawLine(colors.borderL1, Offset(14.dp.toPx(), 0f), Offset(14.dp.toPx(), size.height), strokeWidth = 1.dp.toPx())
-                    }
-                    .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            WorkScrollBox(
+                autoFollowBottom = running,
+                framedWhenScrollable = false,
+                fadeColor = colors.bgLayer1,
             ) {
-                calls.forEach { call -> key(call.callId) { ToolCallRow(call, context, compact = true) } }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            drawLine(colors.borderL1, Offset(12.dp.toPx(), 0f), Offset(12.dp.toPx(), size.height), strokeWidth = 1.dp.toPx())
+                        }
+                        .padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    calls.forEach { call -> key(call.callId) { ToolCallRow(call, context, compact = true) } }
+                }
             }
         }
     }
@@ -380,11 +411,11 @@ internal fun ProcessRow(row: TranscriptRow.Process, context: ChatNodeContext) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 34.dp)
+                .heightIn(min = 26.dp)
                 .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
                 FeatherIcons.ChevronRight,
@@ -408,35 +439,42 @@ internal fun ProcessRow(row: TranscriptRow.Process, context: ChatNodeContext) {
             )
         }
         if (expanded) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .drawBehind {
-                        drawLine(colors.borderL2, Offset(16.dp.toPx(), 0f), Offset(16.dp.toPx(), size.height), strokeWidth = 1.dp.toPx())
-                    }
-                    .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            WorkScrollBox(
+                autoFollowBottom = false,
+                framedWhenScrollable = false,
+                fadeColor = colors.bgLayer1,
             ) {
-                row.rows.forEachIndexed { idx, step ->
-                    key(step.seq) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = (idx + 1).toString().padStart(2, '0'),
-                                style = DsType.caption11.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
-                                color = colors.labelDimmed,
-                                modifier = Modifier.padding(top = 10.dp),
-                            )
-                            Box(Modifier.weight(1f)) {
-                                when (step) {
-                                    is TranscriptRow.Message -> ChatNodeItem(node = step.node, context = context)
-                                    is TranscriptRow.Tools -> ToolsRowContent(step, context)
-                                    is TranscriptRow.Context -> ContextGroupRow(nodes = step.nodes, context = context)
-                                    is TranscriptRow.Process -> Unit
-                                    is TranscriptRow.A2ui -> A2uiRowContent(step)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            drawLine(colors.borderL2, Offset(14.dp.toPx(), 0f), Offset(14.dp.toPx(), size.height), strokeWidth = 1.dp.toPx())
+                        }
+                        .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    row.rows.forEachIndexed { idx, step ->
+                        key(step.seq) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = (idx + 1).toString().padStart(2, '0'),
+                                    style = DsType.caption11.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
+                                    color = colors.labelDimmed,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                                Box(Modifier.weight(1f)) {
+                                    when (step) {
+                                        is TranscriptRow.Message -> ChatNodeItem(node = step.node, context = context)
+                                        is TranscriptRow.Tools -> ToolsRowContent(step, context)
+                                        is TranscriptRow.Context -> ContextGroupRow(nodes = step.nodes, context = context)
+                                        is TranscriptRow.Process -> Unit
+                                        is TranscriptRow.A2ui -> A2uiRowContent(step)
+                                        is TranscriptRow.WorkWindow -> WorkWindowRow(step, context)
+                                    }
                                 }
                             }
                         }
