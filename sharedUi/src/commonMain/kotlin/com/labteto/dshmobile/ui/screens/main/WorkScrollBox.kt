@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.labteto.dshmobile.core.session.AssistantMessageNode
+import com.labteto.dshmobile.core.session.TodoNode
 import com.labteto.dshmobile.ui.theme.DsShapes
 import com.labteto.dshmobile.ui.theme.DsTheme
 
@@ -60,7 +61,8 @@ internal fun isWorkWindowMember(row: TranscriptRow): Boolean = when (row) {
     is TranscriptRow.Tools -> true
     is TranscriptRow.Process -> true
     is TranscriptRow.Context -> true
-    is TranscriptRow.Message -> (row.node as? AssistantMessageNode)?.plainText?.isBlank() == true
+    is TranscriptRow.Message -> row.node is TodoNode ||
+        (row.node as? AssistantMessageNode)?.plainText?.isBlank() == true
     is TranscriptRow.A2ui -> false
     is TranscriptRow.WorkWindow -> true
 }

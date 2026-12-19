@@ -233,7 +233,7 @@ fun ChatNodeItem(node: ChatNode, context: ChatNodeContext) {
             else -> Unit
         }
 
-        is TodoNode -> parseTodos(node.todos)?.let { TodoDock(it) }
+        is TodoNode -> parseTodos(node.todos)?.let { TodoDock(it, compact = true) }
 
         is GoalNode -> parseGoal(node.data)?.let { GoalSummary(it) }
 

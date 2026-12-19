@@ -187,16 +187,126 @@ private fun DockLabel(text: String) {
 // ---------------------------------------------------------------------------
 
 @Composable
-fun TodoDock(todos: List<TodoEntry>, modifier: Modifier = Modifier) {
+fun TodoDock(
+    todos: List<TodoEntry>,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
     if (todos.isEmpty()) return
     // Not keyed on the list: every todo update used to fold an open dock shut under the reader.
     var expanded by rememberSaveable { mutableStateOf(false) }
     val completed = todos.count { it.status == "completed" }
+    val fraction = completed.toFloat() / todos.size
+    val progressText = stringResource(Res.string.chat_todo_progress, localizedCount(completed), localizedCount(todos.size))
+
+    if (compact) {
+        val colors = DsTheme.colors
+        val haptics = rememberDsHaptics()
+        val chevron by animateFloatAsState(
+            targetValue = if (expanded) 90f else 0f,
+            animationSpec = DsAnimations.chevron,
+            label = "compactTodoChevron",
+        )
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = DsShapes.block,
+            color = colors.bgLayer1,
+            border = BorderStroke(1.dp, colors.borderL1),
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 24.dp)
+                        .clickable(role = Role.Button) {
+                            haptics.tap()
+                            expanded = !expanded
+                        }
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        FeatherIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.labelTertiary,
+                        modifier = Modifier
+                            .size(12.dp)
+                            .graphicsLayer { rotationZ = chevron },
+                    )
+                    Icon(
+                        FeatherIcons.CheckSquare,
+                        contentDescription = null,
+                        tint = colors.labelTertiary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        stringResource(Res.string.chat_todo_title),
+                        style = DsType.caption11.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                        color = colors.labelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .width(36.dp)
+                            .height(3.dp)
+                            .clip(DsShapes.pillFull)
+                            .background(colors.borderL2),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                                .height(3.dp)
+                                .clip(DsShapes.pillFull)
+                                .background(colors.accent),
+                        )
+                    }
+                    Text(
+                        progressText,
+                        style = DsType.caption11.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                        color = colors.labelCaption,
+                        maxLines = 1,
+                    )
+                }
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = expandVertically(DsAnimations.expand) + fadeIn(DsAnimations.fade),
+                    exit = shrinkVertically(DsAnimations.expand) + fadeOut(DsAnimations.fade),
+                ) {
+                    Column(
+                        Modifier.padding(start = 24.dp, end = 8.dp, top = 2.dp, bottom = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        todos.forEach { todo ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                StateDot(todoStatusDot(todo.status), size = 6.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    todo.content,
+                                    style = DsType.caption11,
+                                    color = if (todo.status == "completed") colors.labelTertiary else colors.labelSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     DockBar(
         icon = FeatherIcons.CheckSquare,
         title = stringResource(Res.string.chat_todo_title),
-        trailing = stringResource(Res.string.chat_todo_progress, localizedCount(completed), localizedCount(todos.size)),
-        fraction = if (todos.isEmpty()) null else completed.toFloat() / todos.size,
+        trailing = progressText,
+        fraction = fraction,
         expanded = expanded,
         onToggle = { expanded = !expanded },
         modifier = modifier,
