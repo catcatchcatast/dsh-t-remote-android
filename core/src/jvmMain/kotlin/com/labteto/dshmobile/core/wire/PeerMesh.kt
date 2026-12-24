@@ -675,10 +675,12 @@ class PeerMeshMuxSocket(
 
     /**
      * Called on an actual OS network handoff (Wi-Fi <-> 5G or network recovery):
-     * nudges offline peers and silently recycles any idle CONNECTED peer whose socket may have
-     * become half-open over the old network interface, without touching actively streaming peers.
+     * nudges offline/connecting peers (aborting any stuck dial on the dead interface) and recycles
+     * connected sockets that may have become half-open. When [forceAll] is true (a confirmed OS
+     * interface/route handoff), every connected peer socket is silently recycled inside the grace
+     * window regardless of [staleThresholdMs].
      */
-    fun onNetworkChanged(staleThresholdMs: Long = DEFAULT_NETWORK_STALE_MS) {
+    fun onNetworkChanged(staleThresholdMs: Long = DEFAULT_NETWORK_STALE_MS, forceAll: Boolean = false) {
         if (closed.get() || !started.get()) return
         val now = System.currentTimeMillis()
         for (peer in peers) {
@@ -686,7 +688,7 @@ class PeerMeshMuxSocket(
                 nudgePeer(peer.id)
             } else {
                 val lastInbound = lastPeerInboundMs[peer.id] ?: 0L
-                if (now - lastInbound >= staleThresholdMs) {
+                if (forceAll || now - lastInbound >= staleThresholdMs) {
                     forceReconnectPeer(peer.id)
                 }
             }
@@ -930,11 +932,11 @@ class PeerMeshMuxSocket(
         if (closed.get()) return
         val baseMs = if (backgroundMode) {
             when (nextAttempt) {
-                1 -> 5_000L
-                2 -> 15_000L
-                3 -> 45_000L
-                4 -> 90_000L
-                else -> 120_000L
+                1 -> 2_000L
+                2 -> 5_000L
+                3 -> 10_000L
+                4 -> 20_000L
+                else -> 30_000L
             }
         } else {
             when (nextAttempt) {

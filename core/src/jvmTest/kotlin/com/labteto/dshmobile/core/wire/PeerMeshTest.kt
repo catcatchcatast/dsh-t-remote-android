@@ -810,4 +810,59 @@ class PeerMeshTest {
             mesh.close()
         }
     }
+
+    @Test
+    fun `PeerMeshMuxSocket onNetworkChanged forceAll recycles freshly-active sockets and aborts stuck dials`() = runBlocking {
+        val peers = listOf(
+            PeerEndpoint("laptop", "Laptop", "https://laptop.ts.net:58942", "tok"),
+            PeerEndpoint("home", "Home", "https://home.ts.net:58942", "tok"),
+        )
+        val transitions = CopyOnWriteArrayList<Pair<String, PeerConnectionState>>()
+        val attemptsByPeer = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val closedCountByPeer = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+
+        val mesh = PeerMeshMuxSocket(
+            peers = peers,
+            client = OkHttpClient(),
+            sink = object : WsChannelSink {
+                override fun onOpen() {}
+                override fun onMessage(text: String) {}
+                override fun onClosed(cause: Throwable?) {}
+            },
+            onPeerStateChange = { id, st -> transitions.add(id to st) },
+            offlineGraceForegroundMs = 1_500L,
+            socketFactory = { peer, sink ->
+                val attempt = attemptsByPeer.computeIfAbsent(peer.id) { java.util.concurrent.atomic.AtomicInteger(0) }
+                    .incrementAndGet()
+                val closedCounter = closedCountByPeer.computeIfAbsent(peer.id) { java.util.concurrent.atomic.AtomicInteger(0) }
+                object : MuxSocket {
+                    override fun start() {
+                        // laptop connects immediately on every attempt; home hangs on attempt 1 (stuck dial), succeeds on attempt 2
+                        if (peer.id == "laptop" || attempt >= 2) {
+                            sink.onOpen()
+                        }
+                    }
+                    override fun send(text: String): Boolean = true
+                    override fun close() { closedCounter.incrementAndGet() }
+                }
+            },
+        )
+        try {
+            mesh.start()
+            assertEquals(1, attemptsByPeer["laptop"]!!.get())
+            assertEquals(1, attemptsByPeer["home"]!!.get())
+
+            // Even though laptop just received onOpen (<5s ago), forceAll = true recycles BOTH laptop and stuck home
+            mesh.onNetworkChanged(staleThresholdMs = 5_000L, forceAll = true)
+
+            assertEquals("laptop must recycle on confirmed network handoff", 2, attemptsByPeer["laptop"]!!.get())
+            assertEquals("stuck home dial must abort and redial immediately", 2, attemptsByPeer["home"]!!.get())
+            assertEquals("old laptop socket closed", 1, closedCountByPeer["laptop"]!!.get())
+            assertEquals("old stuck home socket closed", 1, closedCountByPeer["home"]!!.get())
+            assertTrue("laptop must not flash OFFLINE during silent handoff recycle", transitions.none { it.first == "laptop" && it.second == PeerConnectionState.OFFLINE })
+            assertEquals(PeerConnectionState.CONNECTED, transitions.last { it.first == "home" }.second)
+        } finally {
+            mesh.close()
+        }
+    }
 }

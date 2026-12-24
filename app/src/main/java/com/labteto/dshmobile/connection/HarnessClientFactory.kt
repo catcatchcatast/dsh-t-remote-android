@@ -50,6 +50,14 @@ class HarnessClientFactory @Inject constructor(
         if (fingerprint == null) okHttpClient
         else pinned.getOrPut(fingerprint) { RelayTls.pinnedClient(okHttpClient, fingerprint) }
 
+    /** Evicts idle pooled TCP/TLS connections after an OS network switch so stale sockets are not reused. */
+    fun evictIdleConnections() {
+        runCatching { okHttpClient.connectionPool.evictAll() }
+        for (client in pinned.values) {
+            runCatching { client.connectionPool.evictAll() }
+        }
+    }
+
     /** The `Authorization` value for [config], or null when it is not a paired relay. */
     suspend fun authorizationFor(config: HostConfig): String? =
         if (config.isRelay) credentials.authorization(config.id) else null

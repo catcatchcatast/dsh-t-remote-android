@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.labteto.dshmobile.core.wire.ConnectionLoop
 import com.labteto.dshmobile.core.wire.ConnectionState
@@ -263,10 +265,19 @@ class ConnectionManager @Inject constructor(
     @Volatile
     private var onWakeCallback: (() -> Unit)? = null
 
+    private data class NetworkFingerprint(
+        val handle: Long,
+        val iface: String? = null,
+        val addrs: String = "",
+        val transports: Int = 0,
+    )
+
     private var idleSleepJob: Job? = null
     private var networkRecoveryJob: Job? = null
     @Volatile
-    private var lastNetworkHandle: Long? = null
+    private var lastFingerprint: NetworkFingerprint? = null
+    @Volatile
+    private var lastValidated: Boolean = true
     @Volatile
     private var networkLost = false
 
@@ -295,6 +306,10 @@ class ConnectionManager @Inject constructor(
                 peerMeshManager.setBackgroundMode(false)
                 reconcileBackgroundService()
                 serviceStarter.onAppVisible()
+                if (peerMeshManager.hasOfflinePeers()) {
+                    runCatching { tailnetManager.notifyNetworkChanged() }
+                    clientFactory.evictIdleConnections()
+                }
                 loop?.nudgeNow()
                 peerMeshManager.nudgeOfflinePeers()
                 onWakeCallback?.invoke()
@@ -339,43 +354,112 @@ class ConnectionManager @Inject constructor(
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     val handle = network.networkHandle
-                    val prev = lastNetworkHandle
-                    lastNetworkHandle = handle
+                    val prev = lastFingerprint
                     val wasLost = networkLost
                     networkLost = false
-                    // Skip the initial startup callback; act on actual recovery or Wi-Fi <-> 5G handoff.
-                    if (prev != null && (prev != handle || wasLost)) {
-                        scheduleNetworkRecovery()
+                    if (prev == null) {
+                        lastFingerprint = NetworkFingerprint(handle = handle)
+                        return
+                    }
+                    if (prev.handle != handle || wasLost) {
+                        lastFingerprint = prev.copy(handle = handle)
+                        scheduleNetworkRecovery(if (wasLost) "network-restored" else "default-network-changed")
                     }
                 }
 
                 override fun onLost(network: Network) {
-                    networkLost = true
+                    if (lastFingerprint == null || lastFingerprint?.handle == network.networkHandle) {
+                        networkLost = true
+                    }
                 }
 
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                     val handle = network.networkHandle
-                    if (lastNetworkHandle != null && lastNetworkHandle != handle) {
-                        lastNetworkHandle = handle
-                        scheduleNetworkRecovery()
+                    val iface = linkProperties.interfaceName?.trim()
+                    val addrs = linkProperties.linkAddresses
+                        .mapNotNull { it.address?.hostAddress?.substringBefore('%') }
+                        .sorted()
+                        .joinToString(",")
+                    val prev = lastFingerprint
+                    if (prev == null) {
+                        lastFingerprint = NetworkFingerprint(handle = handle, iface = iface, addrs = addrs)
+                        return
+                    }
+                    val changed = prev.handle != handle ||
+                        (prev.iface != null && prev.iface != iface) ||
+                        (prev.addrs.isNotEmpty() && prev.addrs != addrs)
+                    lastFingerprint = prev.copy(handle = handle, iface = iface, addrs = addrs)
+                    if (changed) {
+                        networkLost = false
+                        scheduleNetworkRecovery("link-properties-changed:$iface")
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val handle = network.networkHandle
+                    val transports = transportMask(caps)
+                    val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    val prev = lastFingerprint
+                    val prevValidated = lastValidated
+                    lastValidated = validated
+                    if (prev == null) {
+                        lastFingerprint = NetworkFingerprint(handle = handle, transports = transports)
+                        return
+                    }
+                    val transportChanged = prev.transports != 0 && prev.transports != transports
+                    val recoveredValidation = !prevValidated && validated
+                    val handleChanged = prev.handle != handle
+                    lastFingerprint = prev.copy(handle = handle, transports = transports)
+                    if (handleChanged || transportChanged || (recoveredValidation && (networkLost || peerMeshManager.hasOfflinePeers()))) {
+                        networkLost = false
+                        scheduleNetworkRecovery("capabilities-changed:t=$transports,v=$validated")
                     }
                 }
             })
         }
     }
 
-    private fun scheduleNetworkRecovery() {
+    private fun transportMask(caps: NetworkCapabilities): Int {
+        var mask = 0
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) mask = mask or 1
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) mask = mask or 2
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) mask = mask or 4
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) mask = mask or 8
+        return mask
+    }
+
+    private fun scheduleNetworkRecovery(reason: String) {
         networkRecoveryJob?.cancel()
         networkRecoveryJob = scope.launch {
             delay(NETWORK_RECOVERY_DEBOUNCE_MS)
             if (activeHost == null) return@launch
-            if (tailnetManager.uiState.value.state == "running") {
-                runCatching { tailnetManager.refresh() }
-            }
+            Log.i("ConnectionManager", "network recovery ($reason): rebinding tsnet and recycling peer sockets")
+            // 1. Push updated Android interface snapshot + immediate DERP break / UDP rebind / ReSTUN into tsnet FIRST.
+            runCatching { tailnetManager.notifyNetworkChanged() }
+            // 2. Evict pooled OkHttp sockets so fresh dials never reuse half-open connections.
+            clientFactory.evictIdleConnections()
+            // 3. Immediately recycle all peer sockets and reset backoff.
             loop?.nudgeNow()
-            peerMeshManager.onNetworkChanged()
+            peerMeshManager.onNetworkChanged(forceAll = true)
             if (startedActivities.visible) {
                 onWakeCallback?.invoke()
+            }
+            // 4. Follow-up safety nudges in case DERP/STUN handshake on cellular/VPN took >1s.
+            delay(NETWORK_RECOVERY_FOLLOWUP_MS)
+            if (activeHost == null) return@launch
+            if (peerMeshManager.hasOfflinePeers()) {
+                Log.i("ConnectionManager", "network recovery follow-up #1: nudging offline peers")
+                peerMeshManager.nudgeOfflinePeers()
+            }
+            delay(NETWORK_RECOVERY_SECOND_FOLLOWUP_MS)
+            if (activeHost == null) return@launch
+            if (peerMeshManager.allPeersOffline()) {
+                Log.w("ConnectionManager", "network recovery follow-up #2: all peers still offline, re-rebinding tsnet")
+                runCatching { tailnetManager.notifyNetworkChanged() }
+                clientFactory.evictIdleConnections()
+                peerMeshManager.nudgeOfflinePeers()
+            } else if (peerMeshManager.hasOfflinePeers()) {
+                peerMeshManager.nudgeOfflinePeers()
             }
         }
     }
@@ -458,5 +542,7 @@ class ConnectionManager @Inject constructor(
     private companion object {
         const val BACKGROUND_IDLE_GRACE_MS = 120_000L
         const val NETWORK_RECOVERY_DEBOUNCE_MS = 450L
+        const val NETWORK_RECOVERY_FOLLOWUP_MS = 2_500L
+        const val NETWORK_RECOVERY_SECOND_FOLLOWUP_MS = 3_500L
     }
 }

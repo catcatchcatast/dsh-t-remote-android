@@ -74,8 +74,18 @@ class PeerMeshManager @Inject constructor(
         activeMuxRef.get()?.nudgeOfflinePeers()
     }
 
-    fun onNetworkChanged() {
-        activeMuxRef.get()?.onNetworkChanged()
+    fun onNetworkChanged(forceAll: Boolean = false) {
+        activeMuxRef.get()?.onNetworkChanged(forceAll = forceAll)
+    }
+
+    fun hasOfflinePeers(): Boolean {
+        val badges = _peerBadges.value
+        return badges.isNotEmpty() && badges.values.any { it.state != PeerConnectionState.CONNECTED }
+    }
+
+    fun allPeersOffline(): Boolean {
+        val badges = _peerBadges.value
+        return badges.isNotEmpty() && badges.values.all { it.state != PeerConnectionState.CONNECTED }
     }
 
     fun clearAllPeers() {

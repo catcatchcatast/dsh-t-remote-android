@@ -181,6 +181,36 @@ class TailnetManager @Inject constructor(
         }
     }
 
+    /**
+     * Pushes a fresh Android network-interface & default-route snapshot into the running embedded
+     * tsnet bridge and triggers an immediate DERP break + UDP rebind + ReSTUN so connectivity
+     * recovers within ~1–2s after a Wi-Fi <-> cellular / VPN handoff.
+     */
+    suspend fun notifyNetworkChanged(): Boolean = mutex.withLock {
+        val handle = bridge ?: return@withLock false
+        if (_uiState.value.state != "running" && _uiState.value.state != "starting") {
+            return@withLock false
+        }
+        val t0 = System.currentTimeMillis()
+        try {
+            val cfgJson = buildStartConfigJson()
+            val startRaw = handle.start(cfgJson)
+            parseError(startRaw)?.let { err ->
+                android.util.Log.w("TailnetManager", "notifyNetworkChanged bridge warning: $err")
+            }
+            refreshLocked(handle)
+            val elapsed = System.currentTimeMillis() - t0
+            android.util.Log.i(
+                "TailnetManager",
+                "notifyNetworkChanged completed in ${elapsed}ms (state=${_uiState.value.state}, peers=${_uiState.value.peers.size})",
+            )
+            true
+        } catch (t: Throwable) {
+            android.util.Log.w("TailnetManager", "notifyNetworkChanged failed: ${t.message}")
+            false
+        }
+    }
+
     suspend fun stop() = mutex.withLock {
         _uiState.value = _uiState.value.copy(busy = true, error = null)
         activeProxy = null
