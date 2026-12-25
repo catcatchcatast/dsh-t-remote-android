@@ -865,4 +865,91 @@ class PeerMeshTest {
             mesh.close()
         }
     }
+
+    @Test
+    fun `PeerMeshMuxSocket invokes onPeerSocketReopened on silent grace reconnect while holding CONNECTED`() = runBlocking {
+        val peers = listOf(
+            PeerEndpoint("a", "Host A", "https://a.ts.net:58942", "tok"),
+            PeerEndpoint("b", "Host B", "https://b.ts.net:58942", "tok"),
+        )
+        val transitions = CopyOnWriteArrayList<Pair<String, PeerConnectionState>>()
+        val reopened = CopyOnWriteArrayList<String>()
+        val clientReceived = CopyOnWriteArrayList<String>()
+        val sentByPeerAttempt = java.util.concurrent.ConcurrentHashMap<String, MutableList<String>>()
+        val attemptsByPeer = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val sinksByPeer = java.util.concurrent.ConcurrentHashMap<String, WsChannelSink>()
+
+        val mesh = PeerMeshMuxSocket(
+            peers = peers,
+            client = OkHttpClient(),
+            sink = object : WsChannelSink {
+                override fun onOpen() {}
+                override fun onMessage(text: String) { clientReceived.add(text) }
+                override fun onClosed(cause: Throwable?) {}
+            },
+            onPeerStateChange = { id, st -> transitions.add(id to st) },
+            onPeerSocketReopened = { id -> reopened.add(id) },
+            offlineGraceForegroundMs = 1_500L,
+            socketFactory = { peer, sink ->
+                val attempt = attemptsByPeer.computeIfAbsent(peer.id) { java.util.concurrent.atomic.AtomicInteger(0) }
+                    .incrementAndGet()
+                sinksByPeer[peer.id] = sink
+                val key = "${peer.id}:$attempt"
+                val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+                sentByPeerAttempt[key] = sent
+                object : MuxSocket {
+                    override fun start() {
+                        // Delay attempt 3 for peer "a" so we can assert onOpen triggers reopened cleanly on explicit reconnect.
+                        if (peer.id == "a" && attempt == 3) return
+                        sink.onOpen()
+                    }
+                    override fun send(text: String): Boolean {
+                        sent.add(text)
+                        return true
+                    }
+                    override fun close() {}
+                }
+            },
+        )
+        try {
+            mesh.start()
+            assertEquals("Initial connect must not trigger onPeerSocketReopened", 0, reopened.size)
+            assertTrue(mesh.send("""{"type":"open","streamId":"ctl-1","endpoint":"session/control"}"""))
+            assertTrue(mesh.send("""{"type":"open","streamId":"f-1","endpoint":"session/follow","payload":{"args":{"sessionId":"s1__a"}}}"""))
+
+            // 1. forceReconnectPeer inside grace window -> direct stream gets host-disconnected,
+            //    peerStates stays CONNECTED, session/control re-opens, and onPeerSocketReopened fires for "a".
+            mesh.forceReconnectPeer("a")
+            assertTrue("a must hold CONNECTED during silent recycle", transitions.none { it.first == "a" && it.second == PeerConnectionState.OFFLINE })
+            assertTrue(
+                "session/follow must receive peer-mesh/host-disconnected on forceReconnectPeer",
+                clientReceived.any { it.contains("\"streamId\":\"f-1\"") && it.contains("peer-mesh/host-disconnected") },
+            )
+            assertEquals("onPeerSocketReopened must fire for a on attempt 2", listOf("a"), reopened.toList())
+            assertTrue(
+                "session/control must re-open on replacement socket",
+                sentByPeerAttempt["a:2"]!!.any { it.contains("session/control") },
+            )
+
+            // 2. onClosed inside grace window -> fast reconnect also fires onPeerSocketReopened while holding CONNECTED.
+            clientReceived.clear()
+            assertTrue(mesh.send("""{"type":"open","streamId":"f-2","endpoint":"session/follow","payload":{"args":{"sessionId":"s1__a"}}}"""))
+            sinksByPeer["a"]!!.onClosed(RuntimeException("brief jitter"))
+            assertTrue(
+                "session/follow must receive peer-mesh/host-disconnected on onClosed",
+                clientReceived.any { it.contains("\"streamId\":\"f-2\"") && it.contains("peer-mesh/host-disconnected") },
+            )
+            kotlinx.coroutines.delay(500L)
+            assertEquals(3, attemptsByPeer["a"]!!.get())
+            sinksByPeer["a"]!!.onOpen()
+            assertTrue("a must still hold CONNECTED during fast jitter recovery", transitions.none { it.first == "a" && it.second == PeerConnectionState.OFFLINE })
+            assertEquals("onPeerSocketReopened must fire again for a on attempt 3", listOf("a", "a"), reopened.toList())
+            assertTrue(
+                "session/control must re-open on attempt 3 socket",
+                sentByPeerAttempt["a:3"]!!.any { it.contains("session/control") },
+            )
+        } finally {
+            mesh.close()
+        }
+    }
 }

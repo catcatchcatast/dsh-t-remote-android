@@ -541,7 +541,7 @@ fun ChatTranscript(
     // above), but on a long session the only way back used to be dragging through everything in
     // between. Shown only once the reader is clearly away, so it does not flicker in on a nudge.
     AnimatedVisibility(
-        visible = awayFromTail && displayRows.isNotEmpty(),
+        visible = (awayFromTail || (frozenRows != null && unseen > 0)) && displayRows.isNotEmpty(),
         enter = DsAnimations.popEnter,
         exit = DsAnimations.popExit,
         modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp + bottomInset),

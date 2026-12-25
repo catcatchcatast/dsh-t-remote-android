@@ -566,6 +566,7 @@ class PeerMeshMuxSocket(
     private val onPeerClientId: (hostId: String, clientId: String) -> Unit = { _, _ -> },
     private val onPeerHostInfo: (hostId: String, home: String?) -> Unit = { _, _ -> },
     private val onPeerDisconnected: (hostId: String) -> Unit = {},
+    private val onPeerSocketReopened: (hostId: String) -> Unit = {},
     private val activeHostProvider: () -> String? = { null },
     private val offlineGraceForegroundMs: Long = DEFAULT_OFFLINE_GRACE_FOREGROUND_MS,
     private val offlineGraceBackgroundMs: Long = DEFAULT_OFFLINE_GRACE_BACKGROUND_MS,
@@ -709,8 +710,8 @@ class PeerMeshMuxSocket(
         controlPeerStreams.remove(peer.id)
         cancelPeerDirectWatchdogs(peer.id)
 
-        // Move any active direct streams on this peer into pendingDirectOpens so they re-attach
-        // cleanly once the replacement socket opens.
+        // Fail active direct streams on this peer cleanly; once the replacement socket opens,
+        // onPeerSocketReopened notifies upper layers to re-subscribe session/follow & job/list.
         val activeRoutes = directByClient.values.filter { it.peerId == peer.id }
         for (route in activeRoutes) {
             directByClient.remove(route.clientStreamId)
@@ -824,6 +825,8 @@ class PeerMeshMuxSocket(
 
             override fun onOpen() {
                 if (closed.get() || !isCurrentSocket()) return
+                val wasPreviouslyConnected = peer.id in everConnectedPeers
+                val prevPeerState = peerStates[peer.id]
                 lastPeerInboundMs[peer.id] = System.currentTimeMillis()
                 offlineGraceJobs.remove(peer.id)?.cancel()
                 peerInitialFailed.remove(peer.id)
@@ -841,6 +844,12 @@ class PeerMeshMuxSocket(
                 val queued = pendingDirectOpens.remove(peer.id).orEmpty()
                 for (pending in queued) {
                     openDirectStreamNow(peer, pending.clientStreamId, pending.endpoint, pending.payload)
+                }
+                // When a peer reconnects inside the silent grace window (e.g. forceReconnectPeer on network
+                // handoff or fast jitter recovery), peerStates stayed CONNECTED so updatePeerState() was a
+                // no-op. Notify upper layers so dropped direct streams (session/follow, job/list) re-attach.
+                if (wasPreviouslyConnected && prevPeerState == PeerConnectionState.CONNECTED) {
+                    onPeerSocketReopened(peer.id)
                 }
             }
 

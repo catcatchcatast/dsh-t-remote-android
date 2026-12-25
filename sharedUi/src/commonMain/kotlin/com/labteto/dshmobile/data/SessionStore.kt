@@ -531,6 +531,7 @@ class SessionStore(
     @Volatile
     private var activeWorkListener: ((Boolean) -> Unit)? = null
     private var currentFollowGap: Boolean = false
+    private var lastControlFollowHealMark: kotlin.time.TimeMark? = null
 
     fun bindNudgeOfflinePeers(callback: () -> Unit) {
         nudgeOfflinePeersCallback = callback
@@ -1563,7 +1564,7 @@ class SessionStore(
                         queuesBySession.value = queuesBySession.value + (frame.sessionId to items)
                     }
                 }
-                synchronized(lock) {
+                val healFollow: Pair<String, Long>? = synchronized(lock) {
                     var presetChanged = false
                     for (change in frame.changes) {
                         // Another client (the web GUI) can pick a preset after our list read, and
@@ -1587,7 +1588,23 @@ class SessionStore(
                             mergeProjectionLocked(change.key, frame.seq, change.value)
                         }
                         rebuildCurrentLocked()
+                        val deadFollow = followJob == null || followJob?.isActive != true || currentFollowGap
+                        val cooledDown = lastControlFollowHealMark == null ||
+                            lastControlFollowHealMark!!.elapsedNow() >= kotlin.time.Duration.parse("3s")
+                        if (deadFollow && cooledDown && connection.state.value.phase == ConnectionPhase.CONNECTED) {
+                            lastControlFollowHealMark = kotlin.time.TimeSource.Monotonic.markNow()
+                            frame.sessionId to openCount
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
                     }
+                }
+                if (healFollow != null) {
+                    log("self-healing dead session/follow from session/control projection for ${healFollow.first}")
+                    startFollow(healFollow.first, healFollow.second)
+                    startJobs(healFollow.first, healFollow.second)
                 }
             }
             is SessionControlFrame.Unknown -> log("unknown control frame ${frame.type}")
@@ -2013,6 +2030,7 @@ class SessionStore(
         if (m.isEmpty()) return true
         // Transient disconnect / offline / network blip errors heal automatically via reconnect loops.
         val isTransportBlip = m.contains("disconnected") ||
+            m.contains("reconnecting") ||
             m.contains("is offline") ||
             m.contains("已离线") ||
             m.contains("peer-mesh/host-") ||
@@ -2435,6 +2453,7 @@ class SessionStore(
             // so a switch started against the old ones has nothing left to be confirmed by.
             permissionSwitch.reset()
             currentFollowGap = false
+            lastControlFollowHealMark = null
             if (!same) {
                 followSnapshotLoaded = false
                 currentEvents.clear()
@@ -2646,6 +2665,7 @@ class SessionStore(
             if (currentId != sessionId) return@synchronized
             followSnapshotLoaded = true
             currentFollowGap = false
+            lastControlFollowHealMark = null
             followCursor = frame.cursor
             currentEvents.clear()
             currentEvents.addAll(page)

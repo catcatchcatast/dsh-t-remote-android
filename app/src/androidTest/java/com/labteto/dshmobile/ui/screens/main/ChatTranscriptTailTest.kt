@@ -426,4 +426,38 @@ class ChatTranscriptTailTest {
         )
         assertTrue("the list should still be at the tail, with no scroll", h.atTail())
     }
+
+    @Test
+    fun aSmallScrollUpFreezeShowsJumpPillWhenNewRowArrives() {
+        val tallTail = (1..30).joinToString("\n") { "tail line $it" }
+        val baseHistory = longHistory() + assistant(1000, tallTail)
+        val h = harness(baseHistory)
+
+        // Drag gently downward (older rows in reverseLayout) inside the tall tail row so offset lands inside the old 1..240px dead zone.
+        compose.onNode(hasScrollToIndexAction()).performTouchInput {
+            swipeDown(startY = centerY - 50f, endY = centerY + 50f, durationMillis = 600)
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals(0, h.listState.firstVisibleItemIndex)
+            assertTrue(
+                "expected offset in 1..240, got ${h.listState.firstVisibleItemScrollOffset}",
+                h.listState.firstVisibleItemScrollOffset in 1..240,
+            )
+        }
+
+        // Wait a frame for the scroll-session watcher to freeze rows at the small offset.
+        compose.waitForIdle()
+        compose.runOnIdle {
+            h.nodes = baseHistory + assistant(1001, "brand new turn 393 reply")
+        }
+        compose.waitForIdle()
+
+        // Even inside the old 1..240px dead zone, the "1 new" pill MUST appear because frozenRows != null && unseen > 0.
+        compose.onNodeWithContentDescription("1 new").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+
+        assertTrue("clicking 1 new pill must return to tail", h.atTail())
+        compose.onNodeWithText("brand new turn 393 reply").assertIsDisplayed()
+    }
 }

@@ -361,6 +361,9 @@ class PeerMeshManager @Inject constructor(
             onPeerDisconnected = { hostId ->
                 peerClientIds.remove(hostId)
             },
+            onPeerSocketReopened = { hostId ->
+                _peerConnectedEvents.tryEmit(hostId)
+            },
             activeHostProvider = { currentActiveHostId() },
         )
         mux.setBackgroundMode(backgroundMode)
