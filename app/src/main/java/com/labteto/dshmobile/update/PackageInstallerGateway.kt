@@ -8,6 +8,7 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -78,6 +79,18 @@ class PackageInstallerGateway @Inject constructor(
     }
 
     /**
+     * Build a system installer [Intent.ACTION_VIEW] fallback using this app's [FileProvider]
+     * for OEM ROMs (e.g. MIUI 12) whose `PackageInstaller.Session.commit()` rejects self-updates
+     * with `INSTALL_FAILED_INTERNAL_ERROR: Permission Denied`.
+     */
+    fun fallbackInstallIntent(apk: File): Intent? = runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.exports", apk)
+        Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, APK_MIME_TYPE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }.getOrNull()
+
+    /**
      * Drop sessions this app opened and never finished: a process that died between writing and
      * committing leaves one behind, holding a copy of the APK in system storage.
      */
@@ -86,6 +99,10 @@ class PackageInstallerGateway @Inject constructor(
         installer.mySessions.filter { it.sessionId != except && !it.isActive }.forEach { info ->
             runCatching { installer.abandonSession(info.sessionId) }
         }
+    }
+
+    private companion object {
+        const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     }
 }
 

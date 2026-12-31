@@ -57,6 +57,20 @@ private const val STATUS_FAILURE_TIMEOUT = 8
 private fun isVerifierRefusal(message: String?): Boolean =
     message?.contains("INSTALL_FAILED_VERIFICATION", ignoreCase = true) == true
 
+/**
+ * True when an OEM ROM (e.g. MIUI 12's `PackageManagerServiceInjector`) rejects
+ * `PackageInstaller.Session.commit()` with `INSTALL_FAILED_INTERNAL_ERROR: Permission Denied`,
+ * where handing the APK to the system installer via `FileProvider` + `ACTION_VIEW` still works.
+ */
+internal fun shouldFallbackToViewInstaller(status: Int, message: String?): Boolean {
+    if (status != PackageInstaller.STATUS_FAILURE && status != PackageInstaller.STATUS_FAILURE_BLOCKED) {
+        return false
+    }
+    val text = message ?: return false
+    return text.contains("INSTALL_FAILED_INTERNAL_ERROR", ignoreCase = true) &&
+        text.contains("Permission Denied", ignoreCase = true)
+}
+
 /** Map [PackageInstaller.EXTRA_STATUS] (and its message) to an [InstallOutcome]. */
 internal fun mapInstallStatus(status: Int, message: String?): InstallOutcome {
     val detail = message?.trim()?.takeIf { it.isNotEmpty() }

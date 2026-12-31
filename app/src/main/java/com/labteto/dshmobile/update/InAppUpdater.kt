@@ -434,6 +434,13 @@ class InAppUpdater @Inject constructor(
                 }
             }
             is InstallOutcome.Failed -> {
+                if (update != null && shouldFallbackToViewInstaller(status, message)) {
+                    val fallback = store.apkFile(update.version).takeIf { it.isFile }?.let { installer.fallbackInstallIntent(it) }
+                    if (fallback != null) {
+                        _state.value = UpdaterState.Installing(update, confirm = fallback)
+                        return
+                    }
+                }
                 tracker.clear()
                 hooks.installFailed()
                 if (update == null) return
@@ -625,6 +632,13 @@ class InAppUpdater @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            if (error is SecurityException) {
+                val fallback = installer.fallbackInstallIntent(file)
+                if (fallback != null) {
+                    _state.value = UpdaterState.Installing(update, confirm = fallback)
+                    return
+                }
+            }
             tracker.clear()
             hooks.installFailed()
             val failure = if (error is IOException && error.message.orEmpty().contains("space", ignoreCase = true)) {
