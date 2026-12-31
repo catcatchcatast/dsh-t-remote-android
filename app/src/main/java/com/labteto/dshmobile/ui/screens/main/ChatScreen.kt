@@ -131,6 +131,7 @@ fun ChatScreen(
     // Experimental Agent Teams: null unless the host publishes this session's `agentTeam` projection.
     val agentTeam = rememberAgentTeam(conversation, isChild = currentSubagent != null)
     val connectionError by store.connectionError.collectAsStateWithLifecycle()
+    val connectionErrorSource by store.connectionErrorSource.collectAsStateWithLifecycle()
     val loadingOlder by store.loadingOlder.collectAsStateWithLifecycle()
     val loadOlderFailed by store.loadOlderFailed.collectAsStateWithLifecycle()
     val pendingApproval by store.pendingApproval.collectAsStateWithLifecycle()
@@ -631,6 +632,7 @@ fun ChatScreen(
                     error = shownError,
                     reconnecting = false,
                     onRetry = { store.retryConnection() },
+                    errorSource = connectionErrorSource.takeIf { shownError != null },
                     // The session's folder was deleted or renamed (a project removed on the phone):
                     // said plainly rather than as the harness's working-directory error.
                     describe = { if (com.labteto.dshmobile.runtime.workspace.ProjectList.isMissingFolderError(it)) folderGone else it },

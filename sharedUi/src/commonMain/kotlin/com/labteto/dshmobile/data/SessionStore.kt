@@ -832,6 +832,9 @@ class SessionStore(
     private val _connectionError = MutableStateFlow<String?>(null)
     val connectionError: StateFlow<String?> = _connectionError.asStateFlow()
 
+    private val _connectionErrorSource = MutableStateFlow<String?>(null)
+    val connectionErrorSource: StateFlow<String?> = _connectionErrorSource.asStateFlow()
+
 
     /** A backwards page is in flight; the transcript shows a spinner and suppresses re-entry. */
     private val _loadingOlder = MutableStateFlow(false)
@@ -1399,7 +1402,7 @@ class SessionStore(
                 val updatedAt = args.getOrNull(1)?.jsonPrimitive?.longOrNull ?: return
                 setUpdatedAt(sid, updatedAt)
             }
-            "api-session/error" -> setConnectionError(str(1))
+            "api-session/error" -> setConnectionError(str(1), sessionId = str(0))
             "commands/change" -> scope.launch { refreshCommands() }
             "plugin-manager/changed" -> recheckFeatures()
             // A page recorded its add-on items, or another client changed where one shows.
@@ -2016,12 +2019,28 @@ class SessionStore(
         }
     }
 
-    private fun setConnectionError(message: String?) {
+    private fun setConnectionError(
+        message: String?,
+        sessionId: String? = null,
+        workspaceId: String? = null,
+        workspacePath: String? = null,
+    ) {
         val text = message?.trim()?.takeIf { it.isNotEmpty() } ?: return
         if (isTransientConnectionNoise(text)) {
             log("suppressed transient connection error: $text")
             return
         }
+        val source = synchronized(lock) {
+            formatConnectionErrorSource(
+                sessionId = sessionId,
+                workspaceId = workspaceId,
+                workspacePath = workspacePath,
+                sessionRows = sessionRows,
+                workspaceRows = workspaceRows,
+                workspaceOrder = workspaceOrder,
+            )
+        }
+        _connectionErrorSource.value = source
         _connectionError.value = text
     }
 
@@ -2060,6 +2079,7 @@ class SessionStore(
      */
     private fun clearConnectionError() {
         if (_connectionError.value != null) _connectionError.value = null
+        if (_connectionErrorSource.value != null) _connectionErrorSource.value = null
     }
 
     // ------------------------------------------------------------------ open-session fold
@@ -2565,7 +2585,7 @@ class SessionStore(
                             }
                         }
                     } else {
-                        setConnectionError(failure.message)
+                        setConnectionError(failure.message, sessionId = sessionId)
                     }
                 }
             }
@@ -2646,7 +2666,7 @@ class SessionStore(
                 // The row went away first; the next `job/list` frame shows that, so it is not a failure.
                 r.error.code == "job/not-found" -> ActionOutcome.Done(Unit)
                 else -> {
-                    if (report) setConnectionError(r.error.message)
+                    if (report) setConnectionError(r.error.message, sessionId = sid)
                     ActionOutcome.Failed(r.error.message)
                 }
             }
@@ -2818,7 +2838,7 @@ class SessionStore(
                 refreshSessions()
                 openSession(result.value.sessionId)
             }
-            is RpcResult.Err -> setConnectionError(result.error.message)
+            is RpcResult.Err -> setConnectionError(result.error.message, workspaceId = workspaceId, workspacePath = cwd)
         }
     }
 
@@ -2834,7 +2854,7 @@ class SessionStore(
                 ActionOutcome.Done(Unit)
             }
             is RpcResult.Err -> {
-                if (report) setConnectionError(r.error.message)
+                if (report) setConnectionError(r.error.message, sessionId = sessionId)
                 ActionOutcome.Failed(r.error.message)
             }
         }
@@ -2853,7 +2873,7 @@ class SessionStore(
             }
             is RpcResult.Err -> {
                 val message = if (r.error.code == "session/migration-required") migrationRequiredMessage() else r.error.message
-                if (report) setConnectionError(message)
+                if (report) setConnectionError(message, sessionId = sessionId)
                 ActionOutcome.Failed(message)
             }
         }
@@ -2880,7 +2900,7 @@ class SessionStore(
                 }
                 if (hostId != null) refreshSessionsForHost(hostId) else refreshSessions()
             }
-            is RpcResult.Err -> if (outcome is ArchiveOutcome.Failed && report) setConnectionError(result.error.message)
+            is RpcResult.Err -> if (outcome is ArchiveOutcome.Failed && report) setConnectionError(result.error.message, sessionId = sessionId)
         }
         return outcome
     }
@@ -2910,7 +2930,7 @@ class SessionStore(
                 val current = _pinnedSessionIds.value.orEmpty()
                 _pinnedSessionIds.value = mergeHostScopedList(current, hostId, result.value.pinnedSessionIds)
             }
-            is RpcResult.Err -> setConnectionError(result.error.message)
+            is RpcResult.Err -> setConnectionError(result.error.message, sessionId = sessionId)
         }
     }
 
@@ -3030,7 +3050,7 @@ class SessionStore(
                         else -> {
                             // The exact parent Agent not being live is the child's state, not a
                             // connection fault: report it in the composer instead of the banner.
-                            if (r.error.code != SUBAGENT_PARENT_UNAVAILABLE) setConnectionError(r.error.message)
+                            if (r.error.code != SUBAGENT_PARENT_UNAVAILABLE) setConnectionError(r.error.message, sessionId = sid)
                             PromptOutcome.Failed(r.error.message)
                         }
                     }
@@ -3053,7 +3073,7 @@ class SessionStore(
                     ?.get("reason")?.jsonPrimitive?.contentOrNull
                 PromptOutcome.Rejected(imageRejectionOf(reason.orEmpty()), reason)
             } else {
-                setConnectionError(r.error.message)
+                setConnectionError(r.error.message, sessionId = sid)
                 PromptOutcome.Failed(r.error.message)
             }
         }
@@ -3070,13 +3090,13 @@ class SessionStore(
             if (!subagent.continuable) return
             when (val r = api.subagentInterrupt(childSessionId = sid, parentSessionId = subagent.parentSessionId)) {
                 is RpcResult.Ok -> Unit
-                is RpcResult.Err -> setConnectionError(r.error.message)
+                is RpcResult.Err -> setConnectionError(r.error.message, sessionId = sid)
             }
             return
         }
         when (val r = api.sessionCancel(SessionCancelRequest(sid))) {
             is RpcResult.Ok -> Unit
-            is RpcResult.Err -> setConnectionError(r.error.message)
+            is RpcResult.Err -> setConnectionError(r.error.message, sessionId = sid)
         }
     }
 
@@ -3102,7 +3122,7 @@ class SessionStore(
         return when (val r = api.sessionUpdateQueue(SessionUpdateQueueRequest(sid, itemId, queueAction))) {
             is RpcResult.Ok -> ActionOutcome.Done(Unit)
             is RpcResult.Err -> {
-                if (report) setConnectionError(r.error.message)
+                if (report) setConnectionError(r.error.message, sessionId = sid)
                 ActionOutcome.Failed(r.error.message)
             }
         }
@@ -3289,7 +3309,7 @@ class SessionStore(
                 ActionOutcome.Done(Unit)
             }
             is RpcResult.Err -> {
-                if (report) setConnectionError(r.error.message)
+                if (report) setConnectionError(r.error.message, sessionId = sid)
                 ActionOutcome.Failed(r.error.message)
             }
         }
@@ -3355,7 +3375,7 @@ class SessionStore(
         return when (result) {
             is RpcResult.Ok -> runCatching { decodeBase64Lenient(result.value.data) }.getOrNull()
             is RpcResult.Err -> {
-                setConnectionError(result.error.message)
+                setConnectionError(result.error.message, sessionId = sid)
                 null
             }
         }
@@ -3403,7 +3423,7 @@ class SessionStore(
         val api = apiOrNull() ?: return
         when (val r = api.subagentInterrupt(childSessionId = childSessionId, parentSessionId = sid)) {
             is RpcResult.Ok -> Unit
-            is RpcResult.Err -> setConnectionError(r.error.message)
+            is RpcResult.Err -> setConnectionError(r.error.message, sessionId = childSessionId)
         }
     }
 
@@ -3422,7 +3442,7 @@ class SessionStore(
         )
         return when (val r = api.subagentPrompt(request)) {
             is RpcResult.Ok -> true
-            is RpcResult.Err -> { setConnectionError(r.error.message); false }
+            is RpcResult.Err -> { setConnectionError(r.error.message, sessionId = childSessionId); false }
         }
     }
 
@@ -3485,7 +3505,7 @@ class SessionStore(
                     _subagentConversation.value = EventFold(effectiveChildId).fold(events.sortedBy { it.seq }, live.transientEnvelopes()).copy(hasMore = hasMore)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { setConnectionError(failure.message) }
+            catch (failure: Exception) { setConnectionError(failure.message, sessionId = effectiveChildId) }
         }
     }
 
@@ -3502,7 +3522,7 @@ class SessionStore(
         }
         when (result) {
             is RpcResult.Ok -> upsertWorkspace(result.value.workspace)
-            is RpcResult.Err -> setConnectionError(result.error.message)
+            is RpcResult.Err -> setConnectionError(result.error.message, workspacePath = path)
         }
     }
 
@@ -3518,7 +3538,7 @@ class SessionStore(
                 r.value.workspace.workspaceId
             }
             is RpcResult.Err -> {
-                setConnectionError(r.error.message)
+                setConnectionError(r.error.message, workspacePath = path)
                 return false
             }
         }
@@ -3530,7 +3550,7 @@ class SessionStore(
         val api = apiOrNull() ?: return
         when (val r = api.workspaceRename(WorkspaceRenameRequest(id, title))) {
             is RpcResult.Ok -> applyWorkspaceValue(r.value)
-            is RpcResult.Err -> setConnectionError(r.error.message)
+            is RpcResult.Err -> setConnectionError(r.error.message, workspaceId = id)
         }
     }
 
@@ -3538,7 +3558,7 @@ class SessionStore(
         val api = apiOrNull() ?: return
         when (val r = api.workspaceDelete(WorkspaceDeleteRequest(id))) {
             is RpcResult.Ok -> removeWorkspace(id)
-            is RpcResult.Err -> setConnectionError(r.error.message)
+            is RpcResult.Err -> setConnectionError(r.error.message, workspaceId = id)
         }
     }
 
@@ -3652,7 +3672,7 @@ class SessionStore(
         fun <T> settle(result: RpcResult<T>): ActionOutcome<Unit> = when (result) {
             is RpcResult.Ok -> ActionOutcome.Done(Unit)
             is RpcResult.Err -> {
-                if (report) setConnectionError(result.error.message)
+                if (report) setConnectionError(result.error.message, sessionId = sid)
                 ActionOutcome.Failed(result.error.message)
             }
         }
@@ -3671,7 +3691,7 @@ class SessionStore(
                 if (ref == null) {
                     log("goal $action requires a current goal (no goal projection)")
                     val message = noCurrentGoalMessage()
-                    if (report) setConnectionError(message)
+                    if (report) setConnectionError(message, sessionId = sid)
                     ActionOutcome.Failed(message)
                 } else {
                     when (action) {
@@ -3778,7 +3798,7 @@ class SessionStore(
                     CommandOutcome.Failed(r.error.message)
                 }
                 else -> {
-                    if (report) setConnectionError(r.error.message)
+                    if (report) setConnectionError(r.error.message, sessionId = sid)
                     CommandOutcome.Failed(r.error.message)
                 }
             }
@@ -3858,7 +3878,7 @@ class SessionStore(
                 true
             }
             is RpcResult.Err -> {
-                setConnectionError(r.error.message)
+                setConnectionError(r.error.message, sessionId = sid)
                 false
             }
         }
@@ -3875,7 +3895,7 @@ class SessionStore(
         return when (result) {
             is RpcResult.Ok -> ActionOutcome.Done(Unit)
             is RpcResult.Err -> {
-                if (report) setConnectionError(result.error.message)
+                if (report) setConnectionError(result.error.message, sessionId = sid)
                 ActionOutcome.Failed(result.error.message)
             }
         }
@@ -4023,7 +4043,7 @@ class SessionStore(
                 if (hostId != null) refreshSessionsForHost(hostId) else refreshSessions()
                 true
             }
-            is RpcResult.Err -> { setConnectionError(result.error.message); false }
+            is RpcResult.Err -> { setConnectionError(result.error.message, sessionId = sessionId); false }
         }
     }
 

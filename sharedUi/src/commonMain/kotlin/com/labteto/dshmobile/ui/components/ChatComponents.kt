@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -190,6 +191,7 @@ fun ThinkingRow(
 fun ConnectionBanner(
     message: String,
     warning: Boolean = false,
+    source: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
@@ -217,12 +219,23 @@ fun ConnectionBanner(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Text(
-            message,
-            style = DsType.small13,
-            color = content,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            if (!source.isNullOrBlank()) {
+                Text(
+                    source,
+                    style = DsType.small13Strong,
+                    color = content,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+            }
+            Text(
+                message,
+                style = DsType.small13,
+                color = content,
+            )
+        }
         if (actionLabel != null && onAction != null) {
             TextButton(onClick = onAction) {
                 Text(actionLabel, style = DsType.small13Strong, color = content)

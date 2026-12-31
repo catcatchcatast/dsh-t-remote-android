@@ -148,6 +148,7 @@ internal fun IosChatPane(
     val pendingApproval by store.pendingApproval.collectAsState()
     val pendingQuestions by store.pendingQuestions.collectAsState()
     val connectionError by store.connectionError.collectAsState()
+    val connectionErrorSource by store.connectionErrorSource.collectAsState()
 
     val session = sessions.firstOrNull { it.sessionId == id }
     val title = session?.title ?: session?.cwd?.let { basename(it) } ?: id
@@ -336,6 +337,7 @@ internal fun IosChatPane(
                 error = connectionError,
                 reconnecting = conversation?.gap == true && connectionError == null,
                 onRetry = { store.retryConnection() },
+                errorSource = connectionErrorSource,
             )
         },
         requests = { gutter -> ChatRequests(gutter, toast.second) },

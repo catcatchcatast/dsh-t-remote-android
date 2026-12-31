@@ -154,11 +154,13 @@ fun ChatConnectionBanners(
     error: String?,
     reconnecting: Boolean,
     onRetry: () -> Unit,
+    errorSource: String? = null,
     describe: (String) -> String = { it },
 ) {
     AnimatedPresence(error) {
         ConnectionBanner(
             message = describe(it),
+            source = errorSource,
             actionLabel = stringResource(Res.string.common_retry),
             onAction = onRetry,
         )
